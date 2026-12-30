@@ -96,7 +96,7 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
                 bool batch = pending.contains(hash);
                 if (batch)
                     old = job.result[pending[hash]];
-                QJsonArray aliases = old["aliases"].toArray();
+                QJsonArray aliases = old.value("aliases").toArray();
                 if (!aliases.contains(name))
                     aliases.append(name);
                 if (batch || (!rebuild && !old.empty())) {
