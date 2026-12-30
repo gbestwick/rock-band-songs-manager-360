@@ -25,6 +25,7 @@ inline void require(bool ok, QString why) {
 }
 inline QString str(const Object &o, QString key) { return o.value(key).toString(); }
 inline QString bytes(qint64 n) { return QLocale().formattedDataSize(n); }
+bool validFtpPath(const QString &path);
 bool omitted(const QStringList &rules, const QString &path);
 struct Ftp {
     QString host, user, password, roots;

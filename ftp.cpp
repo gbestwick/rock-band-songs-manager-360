@@ -26,16 +26,17 @@ int progress(void *data, curl_off_t dl, curl_off_t received, curl_off_t ul, curl
     job.rate = ms > 0 ? (received + sent) * 1000 / ms : 0;
     return job.cancel.load();
 }
-bool valid(QString path) {
+} // namespace
+
+bool validFtpPath(const QString &path) {
     return path.startsWith('/') &&
            path == QDir::cleanPath(path) + (path.endsWith('/') && path != "/" ? "/" : "") &&
            !path.contains(QRegularExpression(R"([\x00-\x1f\\])")) && !path.split('/').contains("..");
 }
-} // namespace
 
 void Ftp::transfer(Job &job, QString path, QIODevice *dev, bool sending, QStringList commands) const {
     job.check();
-    require(valid(path) && !host.isEmpty(), "Invalid FTP host or path");
+    require(validFtpPath(path) && !host.isEmpty(), "Invalid FTP host or path");
     QUrl url;
     url.setScheme("ftp");
     url.setHost(host);
@@ -167,7 +168,7 @@ void Ftp::list(Job &job, bool recursive, const QStringList &rules) const {
             }
             if (name == "." || name == "..")
                 continue;
-            require(!name.contains('/') && valid(dir + name) &&
+            require(!name.contains('/') && validFtpPath(dir + name) &&
                         !name.contains(QChar::ReplacementCharacter),
                     "Unsupported FTP filename");
             if (folder && recursive)
@@ -214,7 +215,7 @@ void Ftp::verify(Job &job, QString remote, QString hash) const {
     require(out.sha.result().toHex() == hash.toLatin1(), "Contents differ: " + remote);
 }
 void Ftp::sendPackage(Job &job, QString local, QString remote, QString hash) const {
-    require(valid(remote) && !remote.endsWith('/'), "Invalid upload path");
+    require(validFtpPath(remote) && !remote.endsWith('/'), "Invalid upload path");
     QFile file(local);
     require(file.open(QIODevice::ReadOnly), "Cannot read " + local);
     Ftp folder = *this;
@@ -244,7 +245,7 @@ void Ftp::sendPackage(Job &job, QString local, QString remote, QString hash) con
     }
 }
 void Ftp::removePackage(Job &job, QString remote, QString hash) const {
-    require(valid(remote) && !remote.endsWith('/'), "Expected package path");
+    require(validFtpPath(remote) && !remote.endsWith('/'), "Expected package path");
     verify(job, remote, hash);
     transfer(job, "/", nullptr, false, {"DELE " + remote});
 }

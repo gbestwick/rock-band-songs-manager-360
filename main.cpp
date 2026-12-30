@@ -645,29 +645,52 @@ class Manager : public QMainWindow {
         refresh();
     }
     void manageOmissions() {
-        auto rules = omissions();
         QDialog dialog(this);
         dialog.setWindowTitle("Scan exclusions — " + profile);
         QVBoxLayout layout(&dialog);
-        layout.addWidget(new QLabel("Select entries to restore. Rescan the Xbox to rediscover omitted files."));
+        layout.addWidget(new QLabel("Double-click a path or press F2 to edit. End a folder path with / to "
+                                    "exclude its contents.\nSave changes, then rescan the Xbox to rediscover restored files."));
         QListWidget list;
         list.setSelectionMode(QAbstractItemView::ExtendedSelection);
-        list.addItems(rules);
+        list.setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+        for (const auto &path : omissions()) {
+            auto item = new QListWidgetItem(path, &list);
+            item->setFlags(item->flags() | Qt::ItemIsEditable);
+        }
         layout.addWidget(&list);
-        QDialogButtonBox buttons(QDialogButtonBox::Cancel);
-        auto restore = buttons.addButton("Restore selected", QDialogButtonBox::AcceptRole);
+        QDialogButtonBox buttons(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+        auto edit = buttons.addButton("Edit selected", QDialogButtonBox::ActionRole);
+        auto restore = buttons.addButton("Restore selected", QDialogButtonBox::ActionRole);
+        edit->setEnabled(false);
         restore->setEnabled(false);
-        connect(&list, &QListWidget::itemSelectionChanged, &dialog,
-                [&] { restore->setEnabled(!list.selectedItems().empty()); });
-        connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(&list, &QListWidget::itemSelectionChanged, &dialog, [&] {
+            auto count = list.selectedItems().size();
+            edit->setEnabled(count == 1);
+            restore->setEnabled(count > 0);
+        });
+        connect(edit, &QPushButton::clicked, &dialog, [&] { list.editItem(list.selectedItems().first()); });
+        connect(restore, &QPushButton::clicked, &dialog, [&] { qDeleteAll(list.selectedItems()); });
+        QStringList rules;
+        connect(&buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            rules.clear();
+            for (int i = 0; i < list.count(); ++i) {
+                auto path = list.item(i)->text();
+                if (!validFtpPath(path) || path == "/" || rules.contains(path, Qt::CaseInsensitive)) {
+                    list.setCurrentRow(i);
+                    QMessageBox::warning(&dialog, "Scan exclusions",
+                                         "Enter a unique Xbox path, such as /Hdd1/Games/ or /Hdd1/file.");
+                    list.editItem(list.item(i));
+                    return;
+                }
+                rules << path;
+            }
+            dialog.accept();
+        });
         connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout.addWidget(&buttons);
         dialog.resize(740, 380);
-        if (dialog.exec()) {
-            for (auto item : list.selectedItems())
-                rules.removeAll(item->text());
+        if (dialog.exec())
             saveOmissions(rules);
-        }
     }
     void xboxMenu(QPoint pos, QAction *manage) {
         auto row = table->itemAt(pos);

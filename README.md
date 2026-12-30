@@ -20,7 +20,9 @@ New Xbox scans, saved inventories and imports filter out `.xex`, `.dll`, `.exe`,
 
 In **Xbox files** or **Unmatched Xbox**, right-click a file and choose **Mark as not a song** to ignore its exact path. Select several files to ignore them together. **Omit folder from scan** applies to the folder containing the right-clicked file and all its subfolders. Review the path and file count before confirming.
 
-Exclusions belong to the current console profile. They hide cached entries immediately and prevent future scans from entering omitted folders. They never delete files. Use **Xbox → Scan exclusions → Restore selected**, then scan again to rediscover those paths. An omitted parent folder still covers any individually restored files inside it.
+Exclusions belong to the current console profile. In **Xbox → Scan exclusions**, double-click a path or select it and press **F2** to edit it. A trailing slash excludes a folder and its subfolders. Without it, only the exact file path is excluded. **Restore selected** removes rules from the list. Choose **Save** to apply changes or **Cancel** to discard them.
+
+Saved exclusions hide cached entries immediately and never delete files. Scan again to rediscover restored paths. An omitted parent folder still covers any individually restored files inside it.
 
 Progress shows the current file and total, for example **12 of 50**. Excluded Xbox files do not count toward that total. Local scans count each archive as one input file. Saving counts only new packages, so the total can change after review.
 
