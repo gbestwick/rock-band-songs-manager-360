@@ -267,7 +267,10 @@ class Manager : public QMainWindow {
     }
     void import(QStringList paths, List downloads = {}) {
         const auto skipped = downloads.removeIf([](const Object &file) {
-            static const QSet<QString> excluded{"xex", "dll", "dat", "png", "bmp"};
+            // A period can also be part of an artist or song name.
+            static const QSet<QString> excluded{
+                "xex", "dll", "exe", "dat", "cfg", "csv", "xml", "log", "txt", "db",
+                "png", "bmp", "jpg", "jpeg", "ttf"};
             return excluded.contains(QFileInfo(str(file, "path")).suffix().toLower());
         });
         if (paths.empty() && downloads.empty()) {
