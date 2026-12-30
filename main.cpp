@@ -375,16 +375,20 @@ class Manager : public QMainWindow {
         table->clear();
         details->clear();
         QStringList header =
-            xbox    ? QStringList{"Xbox file", "Bytes", "Library match", "Full path"}
+            xbox    ? QStringList{"Xbox file", "Bytes", "Library match", "Full path", "Est. songs"}
             : packs ? QStringList{"Package", "Songs", "Bytes", "Title ID", "Xbox", "Location"}
                     : QStringList{"Sync", "Artist", "Song", "Xbox", "Review", "Package"} +
-                          labels.mid(2) + QStringList{"Title ID", "Bytes"};
+                          labels.mid(2) + QStringList{"Title ID", "Bytes", "Songs in package"};
         table->setColumnCount(header.size());
         table->setHeaderLabels(header);
         QHash<QString, QStringList> related, ids;
         QHash<QString, QSet<QString>> matches, filenames;
+        QHash<QString, qsizetype> songCounts;
         QSet<QString> remoteNames, remotePairs;
         for (auto p : packages) {
+            const auto total = p["songs"].toArray().size();
+            if (xbox)
+                songCounts.insert(str(p, "hash"), total);
             if (str(p, "title") != "Metadata")
                 for (auto a : names(p)) {
                     matches[signature(a, p["size"].toInteger())].insert(str(p, "hash"));
@@ -392,7 +396,8 @@ class Manager : public QMainWindow {
                 }
             for (auto s : p["songs"].toArray()) {
                 auto o = s.toObject();
-                auto desc = songName(o) + "  ·  " + str(p, "rel");
+                auto desc = songName(o) + "  ·  " + str(p, "rel") +
+                            (total == 1 ? QString("  ·  1 track") : QString("  ·  %1 tracks").arg(total));
                 if (!key(o).isEmpty())
                     related[key(o)] << desc;
                 if (!str(o, "ID").isEmpty())
@@ -418,7 +423,13 @@ class Manager : public QMainWindow {
             auto row = new QTreeWidgetItem(table, {name, QString(), state, path});
             row->setData(1, Qt::DisplayRole, size);
             row->setData(0, Qt::UserRole, i);
-            row->setData(0, Qt::UserRole + 2, path);
+            QString estimate = "Song count unknown";
+            if (count == 1) {
+                const auto total = songCounts.value(*matches[sig].cbegin());
+                row->setData(4, Qt::DisplayRole, total);
+                estimate = QString("Estimated songs in package: %1 (filename and size match)").arg(total);
+            }
+            row->setData(0, Qt::UserRole + 2, path + "\n" + estimate);
         }
         if (!xbox)
             for (int i = 0; i < packages.size(); ++i) {
@@ -443,7 +454,8 @@ class Manager : public QMainWindow {
                     continue;
                 if (view == 8 && state != "Size mismatch" && state != "Ambiguous")
                     continue;
-                auto description = str(p, "rel") + "\nKnown names: " + names(p).join(", ") +
+                auto description = QString("Songs in package: %1\n").arg(songs.size()) +
+                                   str(p, "rel") + "\nKnown names: " + names(p).join(", ") +
                                    "\nImported from: " + str(p, "origin");
                 if (packs) {
                     auto row = new QTreeWidgetItem(
@@ -485,8 +497,9 @@ class Manager : public QMainWindow {
                         row->setData(f + 4, Qt::DisplayRole,
                                      ok && f >= 3 && f <= 18 ? QVariant(n) : QVariant(v));
                     }
-                    row->setText(header.size() - 2, str(p, "title"));
-                    row->setData(header.size() - 1, Qt::DisplayRole, size);
+                    row->setText(header.size() - 3, str(p, "title"));
+                    row->setData(header.size() - 2, Qt::DisplayRole, size);
+                    row->setData(header.size() - 1, Qt::DisplayRole, songs.size());
                     row->setData(0, Qt::UserRole, i);
                     row->setData(0, Qt::UserRole + 1, j);
                     if (conflict)
@@ -508,6 +521,13 @@ class Manager : public QMainWindow {
                 table->setColumnHidden(c, false);
         } else
             table->header()->restoreState(columns);
+        // Append logically to preserve older saved column layouts, then place the count beside the song.
+        if (!packs && (columns.isEmpty() || !settings.value("hasCount/" + mode).toBool())) {
+            auto h = table->header();
+            int column = header.size() - 1;
+            h->showSection(column);
+            h->moveSection(h->visualIndex(column), h->visualIndex(xbox ? 0 : 2) + 1);
+        }
         table->setProperty("mode", mode);
         filter();
         table->setUpdatesEnabled(true);
@@ -575,7 +595,10 @@ class Manager : public QMainWindow {
             ++count;
             total += p["size"].toInteger();
             extras += other.size();
-            lines << "\n" + str(p, "rel") + "   " + bytes(p["size"].toInteger()) << selected;
+            lines << "\n" + str(p, "rel") +
+                         QString("   Marked %1 of %2   ").arg(selected.size()).arg(songs.size()) +
+                         bytes(p["size"].toInteger())
+                  << selected;
             if (!other.empty())
                 lines << "Also included:" << other;
         }
@@ -595,8 +618,10 @@ class Manager : public QMainWindow {
     }
     void saveColumns() {
         auto mode = table->property("mode").toString();
-        if (!mode.isEmpty())
+        if (!mode.isEmpty()) {
             settings.setValue("columns/" + mode, table->header()->saveState());
+            settings.setValue("hasCount/" + mode, true);
+        }
     }
     void closeEvent(QCloseEvent *e) override {
         saveColumns();
