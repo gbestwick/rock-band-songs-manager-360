@@ -41,6 +41,15 @@ QString signature(QString name, qint64 size) {
     return name.toCaseFolded() + "\n" + QString::number(size);
 }
 QStringList names(const Object &p) { return p["aliases"].toVariant().toStringList(); }
+bool excludedXboxFile(const Object &file) {
+    // A period can also be part of an artist or song name.
+    static const QSet<QString> excluded{
+        "xex", "dll", "exe", "dat", "cfg", "csv", "xml", "log", "txt", "db", "pl",
+        "png", "bmp", "jpg", "jpeg", "ttf", "xur", "xpr", "xzp", "xpu", "xvu"};
+    static const QSet<QString> cacheFiles{"content.bin", "kaicontent.bin", "contentcache.pkg"};
+    const QFileInfo path(str(file, "path").trimmed());
+    return excluded.contains(path.suffix().toLower()) || cacheFiles.contains(path.fileName().toLower());
+}
 QString mark(Object p, int i) { return str(p, "hash") + "/" + QString::number(i); }
 void sql(QSqlQuery &q) { require(q.exec(), q.lastError().text()); }
 class Manager : public QMainWindow {
@@ -150,6 +159,7 @@ class Manager : public QMainWindow {
     void refresh() {
         packages = load(localKey());
         remote = load(prefix());
+        remote.removeIf(excludedXboxFile);
         auto saved = settings.value(localKey() + "/marks").toStringList();
         marks = QSet<QString>(saved.begin(), saved.end());
         render();
@@ -258,6 +268,7 @@ class Manager : public QMainWindow {
             return;
         Job job;
         if (run("Scanning Aurora", job, [&] { ftp.list(job); })) {
+            job.result.removeIf(excludedXboxFile);
             store(prefix(), job.result, true);
             settings.setValue(prefix() + "date",
                               QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm"));
@@ -266,13 +277,7 @@ class Manager : public QMainWindow {
         }
     }
     void import(QStringList paths, List downloads = {}) {
-        const auto skipped = downloads.removeIf([](const Object &file) {
-            // A period can also be part of an artist or song name.
-            static const QSet<QString> excluded{
-                "xex", "dll", "exe", "dat", "cfg", "csv", "xml", "log", "txt", "db",
-                "png", "bmp", "jpg", "jpeg", "ttf"};
-            return excluded.contains(QFileInfo(str(file, "path")).suffix().toLower());
-        });
+        const auto skipped = downloads.removeIf(excludedXboxFile);
         if (paths.empty() && downloads.empty()) {
             if (skipped)
                 QMessageBox::information(this, "Import from Xbox",
