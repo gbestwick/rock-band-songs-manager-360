@@ -22,7 +22,9 @@ Support keyboard navigation, multiple selection, context menus and adjustable co
 
 Preserve IDs as text. Sort numbers and durations numerically. Keep unknown values distinct from zero, false and explicitly absent instruments. Missing optional metadata must not hide a song. Artwork can be added later.
 
-## Store the library
+## Installation and library storage
+
+Install the application on a local drive. On first launch, let the user create or select a library folder outside the installation directory. Save that location in the user's local settings. Updating or uninstalling the application must leave the package folder intact.
 
 The managed folder can be on a local disk or a network share accessible through the operating system. Keep the package path relative to the selected root, for example `Packages/<Title ID>/<original filename>`. Allow the user to reconnect the same library at a different path.
 

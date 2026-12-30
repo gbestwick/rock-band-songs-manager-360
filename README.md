@@ -6,7 +6,7 @@ A planned desktop application for organising a Rock Band Deluxe song library and
 
 ## How it will work
 
-1. Choose a managed library on a local disk or a network share.
+1. Install the application locally. On first launch, choose a separate folder for song packages on a local disk or network share. The catalogue and settings stay on your computer.
 2. Drop in folders, Xbox packages or archives. Review the import summary, then copy unique packages into the library. The original files stay where they are.
 3. Search and sort individual songs by artist, title, instrument difficulty and other metadata. Open a duplicate indicator to compare the packages containing that song.
 4. Connect to Aurora over FTP and compare filenames and sizes. Download selected unknown packages for identification and import.
@@ -21,3 +21,7 @@ Linux and Windows are the primary desktop targets. macOS builds will be experime
 The planned stack is C++17, Qt 6 Widgets, CMake, SQLite, libcurl and 7-Zip for archives. The existing [Rock Band DTA Inventory](https://github.com/gbestwick/rockband-dta-inventory) project provides the starting point for package and metadata scanning.
 
 See the [design](DESIGN.md) for storage, comparison rules and the desktop workflow, and the [roadmap](ROADMAP.md) for release boundaries.
+
+## Licence
+
+Rock Band Songs Manager 360 is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`).

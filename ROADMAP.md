@@ -5,6 +5,7 @@
 The first release should let someone organise a mixed collection, find duplicate songs and understand what is on their Xbox without changing the console.
 
 - [ ] Set up the C++17 and Qt 6 Widgets desktop application with CMake and GitHub Actions. Produce downloadable Linux and Windows builds and an experimental macOS build.
+- [ ] Support local installation and a [separate library folder](DESIGN.md#installation-and-library-storage) chosen on first launch. Keep packages intact across updates and uninstallation.
 - [ ] Reuse the existing inventory scanner and extend metadata extraction for the [song table](DESIGN.md#metadata-available-for-sorting-and-filtering). Keep the standalone inventory tool usable.
 - [ ] Import loose packages, folders and archives into a local or network library. Include a preview, progress, cancellation and an error log.
 - [ ] Index packages and songs in local SQLite. Keep one copy of byte-identical packages, track aliases and preserve distinct versions.
