@@ -1,5 +1,6 @@
 #include "inventory.h"
 #include "manager.h"
+#include <algorithm>
 namespace fs = std::filesystem;
 namespace {
 QString hashFile(Job &job, QString path, QIODevice *copy = nullptr, QString compare = {}) {
@@ -33,18 +34,17 @@ Object metadata(const Song &s) {
 }
 } // namespace
 void scan(Job &job, QStringList inputs, QString root, List known, QString scratch, bool rebuild,
-          QHash<QString, QString> origins) {
+          const List &downloads, const Ftp &ftp) {
     QHash<QString, Object> byHash;
     QHash<QString, int> pending;
     for (auto p : known)
         byHash.insert(str(p, "hash"), p);
-    auto inspect = [&](QString path) {
+    auto inspect = [&](QString path, QString remote = {}) {
         job.check();
-        job.progress(path);
         auto input = fs::u8path(path.toStdString());
         auto member = [&](std::ifstream &in, uint64_t offset, uint64_t length, std::string memberName) {
             job.check();
-            auto origin = origins.value(path, path);
+            auto origin = remote.isEmpty() ? path : remote;
             bool archived = !memberName.empty();
             if (archived)
                 origin += "::" + text(memberName);
@@ -60,7 +60,7 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
                 bool loose = magic != "CON " && magic != "LIVE" && magic != "PIRS";
                 if (loose) {
                     if (!name.endsWith(".dta", Qt::CaseInsensitive)) {
-                        if (origins.contains(path))
+                        if (!remote.isEmpty())
                             throw std::runtime_error("Unrecognised package");
                         return;
                     }
@@ -136,7 +136,7 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
             }
         };
         try {
-            if (!rebuild && !origins.contains(path) && scanArchive(input, member))
+            if (!rebuild && remote.isEmpty() && scanArchive(input, member))
                 return;
             std::ifstream file(input, std::ios::binary);
             require(bool(file), "Cannot open file");
@@ -146,17 +146,47 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
             job.errors << path + " — " + e.what();
         }
     };
+    for (qsizetype i = 0; i < downloads.size(); ++i) {
+        job.check();
+        const auto &file = downloads.at(i);
+        const auto remote = str(file, "path");
+        const auto dest = QDir(scratch).filePath(QString::number(i));
+        job.item(i + 1, downloads.size(), remote);
+        try {
+            ftp.download(job, file, dest);
+        } catch (const std::exception &e) {
+            job.check();
+            job.errors << QString("Stopped at %1 of %2: %3").arg(i + 1).arg(downloads.size()).arg(e.what());
+            break;
+        }
+        const auto before = job.result.size();
+        inspect(dest, remote);
+        // Only a newly staged package needs its file to survive until review.
+        if (job.result.size() == before || str(job.result.last(), "source") != dest)
+            require(QFile::remove(dest), "Cannot clean up download: " + dest);
+    }
+    QStringList files;
     for (auto path : inputs) {
         if (QFileInfo(path).isDir()) {
+            job.progress("Counting files in " + path);
             QDirIterator it(path, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
-            while (it.hasNext())
-                inspect(it.next());
+            while (it.hasNext()) {
+                job.check();
+                files << it.next();
+            }
         } else
-            inspect(path);
+            files << path;
+    }
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        job.item(i + 1, files.size(), files.at(i));
+        inspect(files.at(i));
     }
 }
-void publish(Job &job, QString root, List pending) {
+void publish(Job &job, QString root, List pending, QString staging) {
     QDir base(root);
+    const auto total = std::count_if(pending.cbegin(), pending.cend(),
+                                     [](const Object &p) { return p.contains("source"); });
+    qsizetype number = 0;
     for (auto p : pending) {
         job.check();
         auto source = p.take("source").toString();
@@ -166,7 +196,7 @@ void publish(Job &job, QString root, List pending) {
             continue;
         }
         auto name = str(p, "name"), hash = str(p, "hash");
-        job.progress(name);
+        job.item(++number, total, name);
         try {
             require(base.exists(), "Library offline");
             QString folder = "Packages/" + str(p, "title");
@@ -180,15 +210,28 @@ void publish(Job &job, QString root, List pending) {
             if (QFile::exists(base.filePath(rel)))
                 rel = folder + "/" + hash + "-" + name;
             QTemporaryFile tmp(base.filePath(folder + "/.import-XXXXXX"));
-            require(tmp.open(), "Cannot stage " + name);
-            require(hashFile(job, source, &tmp) == hash && tmp.flush() &&
-                        tmp.size() == p["size"].toInteger(),
-                    "Copy failed or source changed");
-            tmp.close();
-            require(hashFile(job, tmp.fileName()) == hash, "Verification failed");
+            if (staging.isEmpty()) {
+                require(tmp.open(), "Cannot stage " + name);
+                require(hashFile(job, source, &tmp) == hash && tmp.flush() &&
+                            tmp.size() == p["size"].toInteger(),
+                        "Copy failed or source changed");
+                tmp.close();
+                source = tmp.fileName();
+            } else {
+                require(QFileInfo(source).absolutePath() == QDir(staging).absolutePath(),
+                        "Unexpected staging location");
+            }
+            require(hashFile(job, source) == hash, "Verification failed");
             require(!QFileInfo::exists(base.filePath(rel)), "Destination exists: " + rel);
-            require(tmp.rename(base.filePath(rel)), tmp.errorString());
-            tmp.setAutoRemove(false);
+            if (staging.isEmpty()) {
+                if (!tmp.rename(base.filePath(rel)))
+                    throw std::runtime_error(tmp.errorString().toStdString());
+                tmp.setAutoRemove(false);
+            } else {
+                QFile staged(source);
+                if (!staged.rename(base.filePath(rel)))
+                    throw std::runtime_error(staged.errorString().toStdString());
+            }
             p["rel"] = rel;
             job.result << p;
         } catch (std::exception &e) {

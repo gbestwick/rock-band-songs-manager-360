@@ -121,10 +121,26 @@ void Ftp::list(Job &job) const {
     }
 }
 void Ftp::download(Job &job, Object remote, QString target) const {
+    const auto expected = remote["size"].toInteger();
+    const auto path = str(remote, "path");
+    const QStorageInfo storage(QFileInfo(target).absolutePath());
+    if (storage.isReady() && storage.bytesAvailable() >= 0)
+        require(storage.bytesAvailable() >= expected,
+                path + " needs " + bytes(expected) + " but the library has " +
+                    bytes(storage.bytesAvailable()) + " free");
     QFile file(target);
-    require(file.open(QIODevice::WriteOnly | QIODevice::NewOnly), file.errorString());
-    transfer(job, str(remote, "path"), &file);
-    require(file.flush() && file.size() == remote["size"].toInteger(), "Incomplete download");
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        throw std::runtime_error((target + " — " + file.errorString()).toStdString());
+    try {
+        transfer(job, path, &file);
+    } catch (const std::exception &) {
+        if (file.error() != QFileDevice::NoError)
+            throw std::runtime_error((target + " — " + file.errorString()).toStdString());
+        throw;
+    }
+    if (!file.flush())
+        throw std::runtime_error((target + " — " + file.errorString()).toStdString());
+    require(file.size() == expected, "Incomplete download: " + path);
 }
 void Ftp::upload(Job &job, QString local, QString remote) const {
     QFile file(local);

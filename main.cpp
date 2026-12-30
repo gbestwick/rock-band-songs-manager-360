@@ -281,19 +281,12 @@ class Manager : public QMainWindow {
             if (ftp.host.isEmpty() || old != profile || snapshot != settings.value(prefix() + "date"))
                 return;
         }
-        QTemporaryDir scratch;
-        require(scratch.isValid(), "Temporary storage unavailable");
+        const bool xbox = !downloads.empty();
+        QTemporaryDir scratch(QDir(xbox ? root : QDir::tempPath()).filePath(".rbsm360-XXXXXX"));
+        require(scratch.isValid(), "Cannot create import directory: " + scratch.errorString());
         Job job;
-        if (!run("Inspecting packages", job, [&] {
-                QHash<QString, QString> origins;
-                for (auto file : downloads) {
-                    auto dest = scratch.filePath(QString::number(paths.size()));
-                    job.progress(str(file, "path"));
-                    ftp.download(job, file, dest);
-                    paths << dest;
-                    origins[dest] = str(file, "path");
-                }
-                scan(job, paths, root, packages, scratch.path(), false, origins);
+        if (!run(xbox ? "Importing from Xbox" : "Inspecting files", job, [&] {
+                scan(job, paths, root, packages, scratch.path(), false, downloads, ftp);
             }))
             return;
         qint64 total = 0;
@@ -332,7 +325,9 @@ class Manager : public QMainWindow {
         if (QMessageBox::question(this, "Review import", summary) != QMessageBox::Yes)
             return;
         Job copy;
-        run("Saving packages", copy, [&] { publish(copy, root, job.result); });
+        run("Saving packages", copy, [&] {
+            publish(copy, root, job.result, xbox ? scratch.path() : QString());
+        });
         store(localKey(), copy.result);
         views->setCurrentRow(0);
         refresh();
