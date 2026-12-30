@@ -4,15 +4,18 @@
 
 The first release should let someone organise a mixed collection, find duplicate songs and understand what is on their Xbox without changing the console.
 
+Checked items have an initial implementation. Hands-on validation with Aurora, a network library and the packaged desktop builds is still pending.
+
 - [ ] Set up the C++17 and Qt 6 Widgets desktop application with CMake and GitHub Actions. Produce downloadable Linux and Windows builds and an experimental macOS build.
-- [ ] Support local installation and a [separate library folder](DESIGN.md#installation-and-library-storage) chosen on first launch. Keep packages intact across updates and uninstallation.
-- [ ] Reuse the existing inventory scanner and extend metadata extraction for the [song table](DESIGN.md#metadata-available-for-sorting-and-filtering). Keep the standalone inventory tool usable.
-- [ ] Import loose packages, folders and archives into a local or network library. Include a preview, progress, cancellation and an error log.
-- [ ] Index packages and songs in local SQLite. Keep one copy of byte-identical packages, track aliases and preserve distinct versions.
-- [ ] Add the searchable song and package views, adjustable columns, details pane, duplicate indicators and conflict filters.
-- [ ] Support saved Aurora profiles, multiple scan roots, quick comparisons, cached inventories and selective downloads for identification and import.
-- [ ] Save song and artist selections and preview whole packages, extra songs, ambiguous choices and total transfer size.
-- [ ] Include package upload and removal operations in the FTP component. Keep them inaccessible to the first release's scan, import and preview workflows.
+- [x] Support local installation and a [separate library folder](DESIGN.md#installation-and-library-storage) chosen on first launch. Keep packages intact across updates and uninstallation.
+- [x] Reuse the existing inventory scanner and extend metadata extraction for the [song table](DESIGN.md#metadata-available-for-sorting-and-filtering). Keep the standalone inventory tool usable.
+- [x] Import loose packages, folders and archives into a local or network library. Include a preview, progress, cancellation and an error log.
+- [x] Index packages and songs in local SQLite. Keep one copy of byte-identical packages, track aliases and preserve distinct versions.
+- [x] Add the searchable song and package views, adjustable columns, details pane, duplicate indicators and conflict filters.
+- [x] Support saved Aurora profiles, multiple scan roots, quick comparisons, cached inventories and selective downloads for identification and import.
+- [x] Save song and artist selections and preview whole packages, extra songs and total transfer size.
+- [x] Highlight alternative versions directly in the sync preview.
+- [x] Include package upload and removal operations in the FTP component. Keep them inaccessible to the first release's scan, import and preview workflows.
 
 ### What a complete first milestone looks like
 

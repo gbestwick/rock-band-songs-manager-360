@@ -1,10 +1,10 @@
 # Rock Band Songs Manager 360
 
-A planned desktop application for organising a Rock Band Deluxe song library and comparing it with an Xbox 360 running Aurora.
+A desktop application for organising a Rock Band Deluxe song library and comparing it with an Xbox 360 running Aurora.
 
-**Status — design stage.** The [first milestone](ROADMAP.md) covers importing, browsing and comparing songs. There is no application download yet.
+**0.1.0 development preview.** Download an artifact from a successful [desktop build](https://github.com/gbestwick/rock-band-songs-manager-360/actions/workflows/build.yml) or build from source. Aurora compatibility and cross-platform packaging still need hands-on verification.
 
-## How it will work
+## Getting started
 
 1. Install the application locally. On first launch, choose a separate folder for song packages on a local disk or network share. The catalogue and settings stay on your computer.
 2. Drop in folders, Xbox packages or archives. Review the import summary, then copy unique packages into the library. The original files stay where they are.
@@ -12,13 +12,29 @@ A planned desktop application for organising a Rock Band Deluxe song library and
 4. Connect to Aurora over FTP and compare filenames and sizes. Download selected unknown packages for identification and import.
 5. Mark songs or artists for sync and preview the complete packages needed to transfer them.
 
+Use **Xbox → Console profiles** to enter the console address, FTP credentials and absolute content folders, one per line. Narrow these to Rock Band folders for faster scans. Passwords last for the current session. **Scan Xbox** reads directory listings. A likely match uses filename and byte count only. Select files in **Xbox files** or **Unmatched Xbox**, then use **Import from Xbox** to download those files to temporary storage for inspection before saving.
+
+Right-click column headings to choose fields. Instrument columns show raw DTA ranks. **Mark artist** includes every catalogued occurrence for that artist, including alternate versions. Review **Marked for sync** and unmark unwanted entries before previewing.
+
+Use **Library → Refresh index** to discover packages added by another computer. Refresh adds or updates entries and preserves previously indexed files, so externally deleted files can still appear. Each computer has independent marks, aliases and snapshots. Use one importer at a time per shared folder.
+
 **Songs are the unit of selection. Packages are the unit of transfer and removal.** Marking one song in a 12-song pack will show the other 11 songs and the size of the full pack before any transfer. The first milestone leaves the Xbox unchanged.
 
 ## Platforms and tools
 
 Linux and Windows are the primary desktop targets. macOS builds will be experimental until someone can exercise the application on a Mac.
 
-The planned stack is C++17, Qt 6 Widgets, CMake, SQLite, libcurl and 7-Zip for archives. The existing [Rock Band DTA Inventory](https://github.com/gbestwick/rockband-dta-inventory) project provides the starting point for package and metadata scanning.
+Build with CMake 3.22+, a C++17 compiler, Qt 6.5+ (Widgets, Concurrent, SQL and its SQLite plugin) and libcurl with FTP enabled. Archive imports require 7-Zip on PATH or in its standard Windows installation folder. RAR support requires a RAR-capable build. Allow local temporary space for the expanded archive and staged packages. Cancellation during 7-Zip extraction takes effect when that process returns.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+cmake --install build --config Release --prefix "$HOME/.local"
+```
+
+On Linux, start `~/.local/bin/rbsm360`. On Windows use a local installation prefix and run `bin/rbsm360.exe`. Set `-DDEPLOY=ON` at configure time to bundle Qt through its deployment tools.
+
+The package and archive readers and extended DTA parser derive from [Rock Band DTA Inventory](https://github.com/gbestwick/rockband-dta-inventory/tree/f7051d17b6e3a5ae95e61c845f4e1819f795d8ee).
 
 See the [design](DESIGN.md) for storage, comparison rules and the desktop workflow, and the [roadmap](ROADMAP.md) for release boundaries.
 

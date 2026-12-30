@@ -1,0 +1,736 @@
+#include "manager.h"
+#include <QtConcurrent>
+#include <QtSql>
+#include <QtWidgets>
+#include <curl/curl.h>
+
+namespace {
+QStringList fields = {"Artist",
+                      "Song",
+                      "Album",
+                      "Year",
+                      "genre",
+                      "sub_genre",
+                      "album_track_number",
+                      "song_length",
+                      "song.vocal_parts",
+                      "rank.guitar",
+                      "rank.bass",
+                      "rank.drum",
+                      "rank.vocals",
+                      "rank.keys",
+                      "rank.band",
+                      "rank.real_guitar",
+                      "rank.real_bass",
+                      "rank.real_keys",
+                      "master",
+                      "game_origin",
+                      "ID",
+                      "Shortname"};
+QStringList labels = {"Artist", "Song",          "Album",       "Year",       "Genre",    "Subgenre",
+                      "Track",  "Duration (ms)", "Vocal parts", "Guitar",     "Bass",     "Drums",
+                      "Vocals", "Keys",          "Band",        "Pro guitar", "Pro bass", "Pro keys",
+                      "Master", "Source",        "Song ID",     "Shortname"};
+QString key(Object song) {
+    auto artist = str(song, "Artist").simplified();
+    return artist.isEmpty() ? QString()
+                            : (artist + "\n" + str(song, "Song").simplified()).toCaseFolded();
+}
+QString songName(Object s) { return str(s, "Artist") + " — " + str(s, "Song"); }
+QString signature(QString name, qint64 size) {
+    return name.toCaseFolded() + "\n" + QString::number(size);
+}
+QStringList names(const Object &p) { return p["aliases"].toVariant().toStringList(); }
+QString mark(Object p, int i) { return str(p, "hash") + "/" + QString::number(i); }
+void sql(QSqlQuery &q) { require(q.exec(), q.lastError().text()); }
+class Manager : public QMainWindow {
+    QSettings settings;
+    QString root = settings.value("root").toString();
+    QString profile = settings.value("profile", "Xbox 360").toString();
+    QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE");
+    List packages, remote;
+    QStringList errors;
+    QSet<QString> marks;
+    QHash<QString, QString> passwords;
+    QTreeWidget *table = new QTreeWidget;
+    QListWidget *views = new QListWidget;
+    QLineEdit *search = new QLineEdit;
+    QPlainTextEdit *details = new QPlainTextEdit;
+    QLabel *status = new QLabel;
+    QTimer filterTimer;
+    QString prefix() const { return "console/" + profile + "/"; }
+    QString localKey() const { return "library:" + root; }
+    void info(QString title, QString body) {
+        QDialog box(this);
+        box.setWindowTitle(title);
+        auto layout = new QVBoxLayout(&box);
+        auto area = new QPlainTextEdit(body);
+        area->setReadOnly(true);
+        layout->addWidget(area);
+        box.resize(720, 430);
+        box.exec();
+    }
+    bool run(QString title, Job &job, std::function<void()> work) {
+        QProgressDialog box(title, "Cancel", 0, 0, this);
+        box.setWindowTitle(title);
+        box.setWindowModality(Qt::ApplicationModal);
+        box.setMinimumWidth(440);
+        QEventLoop loop;
+        QFutureWatcher<void> watcher;
+        connect(&watcher, &QFutureWatcher<void>::finished, &loop, &QEventLoop::quit);
+        auto cancel = connect(&box, &QProgressDialog::canceled, &loop, [&] {
+            job.cancel = true;
+            setEnabled(false);
+        });
+        QMutex mutex;
+        QString current;
+        job.progress = [&](QString path) {
+            QMutexLocker lock(&mutex);
+            current = path;
+        };
+        QTimer timer;
+        connect(&timer, &QTimer::timeout, &box, [&] {
+            QMutexLocker lock(&mutex);
+            box.setLabelText(box.fontMetrics().elidedText(current, Qt::ElideMiddle, 410));
+        });
+        timer.start(150);
+        box.show();
+        bool ok = true;
+        watcher.setFuture(QtConcurrent::run([&] {
+            try {
+                work();
+            } catch (std::exception &e) {
+                ok = false;
+                job.errors << e.what();
+            }
+        }));
+        loop.exec();
+        watcher.waitForFinished();
+        disconnect(cancel);
+        box.hide();
+        setEnabled(true);
+        if (!job.errors.empty()) {
+            errors += job.errors;
+            info(title + " — report", job.errors.join('\n'));
+        }
+        return ok && !job.cancel;
+    }
+    List load(QString group) {
+        QSqlQuery q(db);
+        q.prepare("SELECT data FROM inventory WHERE scope=?");
+        q.addBindValue(group);
+        sql(q);
+        List data;
+        while (q.next())
+            data << QJsonDocument::fromJson(q.value(0).toByteArray()).object();
+        return data;
+    }
+    void store(QString group, List rows, bool replace = false) {
+        require(db.transaction(), db.lastError().text());
+        try {
+            QSqlQuery q(db);
+            if (replace) {
+                q.prepare("DELETE FROM inventory WHERE scope=?");
+                q.addBindValue(group);
+                sql(q);
+            }
+            q.prepare("INSERT OR REPLACE INTO inventory VALUES(?,?,?)");
+            for (auto p : rows) {
+                q.bindValue(0, group);
+                q.bindValue(1, p.contains("hash") ? str(p, "hash") : str(p, "path"));
+                q.bindValue(2, QJsonDocument(p).toJson(QJsonDocument::Compact));
+                sql(q);
+            }
+            require(db.commit(), db.lastError().text());
+        } catch (...) {
+            db.rollback();
+            throw;
+        }
+    }
+    void refresh() {
+        packages = load(localKey());
+        remote = load(prefix());
+        auto saved = settings.value(localKey() + "/marks").toStringList();
+        marks = QSet<QString>(saved.begin(), saved.end());
+        render();
+    }
+    void choose() {
+        auto path = QFileDialog::getExistingDirectory(this, "Select a separate song library folder");
+        if (path.isEmpty())
+            return;
+        auto app = QCoreApplication::applicationDirPath();
+        require(path != app && !path.startsWith(app + "/"), "Choose a folder outside the installation.");
+        root = path;
+        settings.setValue("root", root);
+        refresh();
+        if (packages.empty() && QDir(root + "/Packages").exists())
+            index();
+    }
+    void index() {
+        if (root.isEmpty()) {
+            choose();
+            return;
+        }
+        auto folder = root + "/Packages";
+        require(QFileInfo(folder).isReadable(), "The Packages folder is unavailable.");
+        Job job;
+        if (run("Indexing library", job, [&] { scan(job, {folder}, root, packages, {}, true); })) {
+            store(localKey(), job.result);
+            refresh();
+        }
+    }
+    Ftp console(bool edit) {
+        Ftp ftp;
+        auto pre = prefix();
+        ftp.host = settings.value(pre + "host").toString();
+        ftp.port = settings.value(pre + "port", 21).toInt();
+        ftp.user = settings.value(pre + "user", "xboxftp").toString();
+        ftp.password = passwords.value(profile);
+        ftp.roots = settings.value(pre + "roots", "/Hdd1/Content/0000000000000000/").toString();
+        if (!edit && !ftp.host.isEmpty() && !ftp.password.isEmpty())
+            return ftp;
+        QDialog dlg(this);
+        dlg.setWindowTitle("Aurora FTP");
+        QFormLayout layout(&dlg);
+        QComboBox profiles;
+        profiles.setEditable(true);
+        profiles.addItems(settings.value("profiles", QStringList{profile}).toStringList());
+        profiles.setCurrentText(profile);
+        QLineEdit host(ftp.host), user(ftp.user), pass(ftp.password);
+        pass.setEchoMode(QLineEdit::Password);
+        QSpinBox port;
+        port.setRange(1, 65535);
+        port.setValue(ftp.port);
+        QPlainTextEdit folders(ftp.roots);
+        folders.setMinimumWidth(350);
+        layout.addRow("Profile", &profiles);
+        layout.addRow("Host or IP", &host);
+        layout.addRow("Port", &port);
+        layout.addRow("Username", &user);
+        layout.addRow("Password (session only)", &pass);
+        layout.addRow("Folders, one per line", &folders);
+        connect(&profiles, &QComboBox::currentTextChanged, &dlg, [&](QString name) {
+            auto k = "console/" + name + "/";
+            pass.setText(passwords.value(name));
+            if (!settings.contains(k + "host"))
+                return;
+            host.setText(settings.value(k + "host").toString());
+            user.setText(settings.value(k + "user").toString());
+            port.setValue(settings.value(k + "port").toInt());
+            folders.setPlainText(settings.value(k + "roots").toString());
+        });
+        QDialogButtonBox buttons(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+        layout.addRow(&buttons);
+        connect(&buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        if (!dlg.exec())
+            return {};
+        auto name = profiles.currentText().trimmed();
+        require(!name.isEmpty() && !name.contains('/') && !name.contains('\\') &&
+                    !host.text().trimmed().isEmpty() && !folders.toPlainText().trimmed().isEmpty(),
+                "Enter a profile, host and content folder.");
+        profile = name;
+        pre = prefix();
+        auto list = settings.value("profiles").toStringList();
+        if (!list.contains(name))
+            list << name;
+        ftp = {host.text().trimmed(), user.text(), pass.text(), folders.toPlainText().trimmed(),
+               port.value()};
+        if (settings.value(pre + "host") != ftp.host || settings.value(pre + "roots") != ftp.roots ||
+            settings.value(pre + "port").toInt() != ftp.port ||
+            settings.value(pre + "user") != ftp.user) {
+            store(pre, {}, true);
+            settings.remove(pre + "date");
+        }
+        settings.setValue("profiles", list);
+        settings.setValue("profile", profile);
+        settings.setValue(pre + "host", ftp.host);
+        settings.setValue(pre + "user", ftp.user);
+        passwords[profile] = ftp.password;
+        settings.setValue(pre + "port", ftp.port);
+        settings.setValue(pre + "roots", ftp.roots);
+        refresh();
+        return ftp;
+    }
+    void fetch() {
+        auto ftp = console(false);
+        if (ftp.host.isEmpty())
+            return;
+        Job job;
+        if (run("Scanning Aurora", job, [&] { ftp.list(job); })) {
+            store(prefix(), job.result, true);
+            settings.setValue(prefix() + "date",
+                              QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm"));
+            views->setCurrentRow(5);
+            refresh();
+        }
+    }
+    void import(QStringList paths, List downloads = {}) {
+        if (paths.empty() && downloads.empty())
+            return;
+        if (root.isEmpty())
+            choose();
+        if (root.isEmpty())
+            return;
+        require(QFileInfo(root).isDir(), "Reconnect the library before importing.");
+        Ftp ftp;
+        if (!downloads.empty()) {
+            auto old = profile;
+            auto snapshot = settings.value(prefix() + "date");
+            ftp = console(false);
+            if (ftp.host.isEmpty() || old != profile || snapshot != settings.value(prefix() + "date"))
+                return;
+        }
+        QTemporaryDir scratch;
+        require(scratch.isValid(), "Temporary storage unavailable");
+        Job job;
+        if (!run("Inspecting packages", job, [&] {
+                QHash<QString, QString> origins;
+                for (auto file : downloads) {
+                    auto dest = scratch.filePath(QString::number(paths.size()));
+                    job.progress(str(file, "path"));
+                    ftp.download(job, file, dest);
+                    paths << dest;
+                    origins[dest] = str(file, "path");
+                }
+                scan(job, paths, root, packages, scratch.path(), false, origins);
+            }))
+            return;
+        qint64 total = 0;
+        int fresh = 0, duplicates = 0, songs = 0, repeated = 0;
+        QSet<QString> seen;
+        for (auto p : packages)
+            for (auto s : p["songs"].toArray())
+                seen.insert(key(s.toObject()));
+        for (auto p : job.result) {
+            duplicates += p["duplicates"].toInt();
+            if (!p.contains("source"))
+                continue;
+            ++fresh;
+            total += p["size"].toInteger();
+            for (auto s : p["songs"].toArray()) {
+                ++songs;
+                auto k = key(s.toObject());
+                if (!k.isEmpty() && seen.contains(k))
+                    ++repeated;
+                seen.insert(k);
+            }
+        }
+        if (job.result.empty()) {
+            QMessageBox::information(this, "Import", "No song packages found.");
+            return;
+        }
+        auto summary = QString("%1 new files · %2 song entries · %3\n%4 identical copies skipped · %5 "
+                               "possible repeats\n%6 errors\n\nSave to %7?")
+                           .arg(fresh)
+                           .arg(songs)
+                           .arg(bytes(total))
+                           .arg(duplicates)
+                           .arg(repeated)
+                           .arg(job.errors.size())
+                           .arg(root);
+        if (QMessageBox::question(this, "Review import", summary) != QMessageBox::Yes)
+            return;
+        Job copy;
+        run("Saving packages", copy, [&] { publish(copy, root, job.result); });
+        store(localKey(), copy.result);
+        views->setCurrentRow(0);
+        refresh();
+    }
+
+    void filter() {
+        auto query = search->text().trimmed();
+        int shown = 0;
+        for (int i = 0; i < table->topLevelItemCount(); ++i) {
+            auto row = table->topLevelItem(i);
+            bool visible = query.isEmpty();
+            for (int c = 0; !visible && c < table->columnCount(); ++c)
+                visible = row->text(c).contains(query, Qt::CaseInsensitive);
+            row->setHidden(!visible);
+            shown += visible;
+        }
+        status->setText(QString("%1 rows   •   %2 library files   •   %3   •   %4   •   %5")
+                            .arg(shown)
+                            .arg(packages.size())
+                            .arg(profile, settings.value(prefix() + "date", "No scan").toString(),
+                                 root.isEmpty() ? "Choose a library" : root));
+    }
+    void render() {
+        Q_ASSERT(fields.size() == labels.size());
+        saveColumns();
+        int view = views->currentRow();
+        bool xbox = view == 5 || view == 6;
+        bool packs = view == 1;
+        QString mode = xbox ? "remote" : packs ? "packages" : "songs";
+        table->setUpdatesEnabled(false);
+        table->setSortingEnabled(false);
+        table->clear();
+        details->clear();
+        QStringList header =
+            xbox    ? QStringList{"Xbox file", "Bytes", "Library match", "Full path"}
+            : packs ? QStringList{"Package", "Songs", "Bytes", "Title ID", "Xbox", "Location"}
+                    : QStringList{"Sync", "Artist", "Song", "Xbox", "Review", "Package"} +
+                          labels.mid(2) + QStringList{"Title ID", "Bytes"};
+        table->setColumnCount(header.size());
+        table->setHeaderLabels(header);
+        QHash<QString, QStringList> related, ids;
+        QHash<QString, QSet<QString>> matches, filenames;
+        QSet<QString> remoteNames, remotePairs;
+        for (auto p : packages) {
+            if (str(p, "title") != "Metadata")
+                for (auto a : names(p)) {
+                    matches[signature(a, p["size"].toInteger())].insert(str(p, "hash"));
+                    filenames[a.toCaseFolded()].insert(str(p, "hash"));
+                }
+            for (auto s : p["songs"].toArray()) {
+                auto o = s.toObject();
+                auto desc = songName(o) + "  ·  " + str(p, "rel");
+                if (!key(o).isEmpty())
+                    related[key(o)] << desc;
+                if (!str(o, "ID").isEmpty())
+                    ids[str(o, "ID")] << desc;
+            }
+        }
+        for (int i = 0; i < remote.size(); ++i) {
+            auto r = remote[i];
+            auto path = str(r, "path"), name = path.section('/', -1);
+            auto size = r["size"].toInteger();
+            auto sig = signature(name, size);
+            remoteNames.insert(name.toCaseFolded());
+            remotePairs.insert(sig);
+            if (!xbox)
+                continue;
+            int count = matches.value(sig).size();
+            if (view == 6 && count == 1)
+                continue;
+            auto state = count > 1                                 ? "Ambiguous"
+                         : count                                   ? "Likely present"
+                         : filenames.contains(name.toCaseFolded()) ? "Size mismatch"
+                                                                   : "Unidentified";
+            auto row = new QTreeWidgetItem(table, {name, QString(), state, path});
+            row->setData(1, Qt::DisplayRole, size);
+            row->setData(0, Qt::UserRole, i);
+            row->setData(0, Qt::UserRole + 2, path);
+        }
+        if (!xbox)
+            for (int i = 0; i < packages.size(); ++i) {
+                auto p = packages[i];
+                auto songs = p["songs"].toArray();
+                auto size = p["size"].toInteger();
+                QString state = settings.contains(prefix() + "date") ? "No match" : "Not scanned";
+                bool collision = false;
+                for (auto a : names(p)) {
+                    auto sig = signature(a, size);
+                    collision |= filenames.value(a.toCaseFolded()).size() > 1;
+                    if (remotePairs.contains(sig)) {
+                        state = matches.value(sig).size() == 1 ? "Likely present" : "Ambiguous";
+                        if (state == "Likely present")
+                            break;
+                    } else if (remoteNames.contains(a.toCaseFolded()) && state != "Ambiguous")
+                        state = "Size mismatch";
+                }
+                if (str(p, "title") == "Metadata")
+                    state = "Metadata only";
+                if (view == 7 && state != "No match")
+                    continue;
+                if (view == 8 && state != "Size mismatch" && state != "Ambiguous")
+                    continue;
+                auto description = str(p, "rel") + "\nKnown names: " + names(p).join(", ") +
+                                   "\nImported from: " + str(p, "origin");
+                if (packs) {
+                    auto row = new QTreeWidgetItem(
+                        table, {str(p, "name"), "", "", str(p, "title"), state, str(p, "rel")});
+                    row->setData(1, Qt::DisplayRole, songs.size());
+                    row->setData(2, Qt::DisplayRole, size);
+                    for (auto s : songs)
+                        description += "\n" + songName(s.toObject());
+                    row->setData(0, Qt::UserRole + 2, description);
+                    continue;
+                }
+                for (int j = 0; j < songs.size(); ++j) {
+                    auto s = songs[j].toObject();
+                    auto same = related.value(key(s)), id = ids.value(str(s, "ID"));
+                    bool conflict =
+                        id.size() > 1 && std::any_of(id.begin(), id.end(), [&](const QString &entry) {
+                            return !same.contains(entry);
+                        });
+                    bool marked = marks.contains(mark(p, j));
+                    if ((view == 2 && same.size() < 2) || (view == 3 && !conflict) ||
+                        (view == 4 && !marked))
+                        continue;
+                    QStringList flags;
+                    if (conflict)
+                        flags << "ID conflict";
+                    if (same.size() > 1)
+                        flags << QString("%1 copies?").arg(same.size());
+                    if (collision)
+                        flags << "Filename";
+                    auto row =
+                        new QTreeWidgetItem(table, {marked ? "✓" : "", str(s, "Artist"), str(s, "Song"),
+                                                    state, flags.join(" · "), str(p, "name")});
+                    if (!flags.empty())
+                        row->setForeground(4, QColor(conflict ? "#df5454" : "#b47d15"));
+                    for (int f = 2; f < fields.size(); ++f) {
+                        auto v = str(s, fields[f]);
+                        bool ok;
+                        auto n = v.toLongLong(&ok);
+                        row->setData(f + 4, Qt::DisplayRole,
+                                     ok && f >= 3 && f <= 18 ? QVariant(n) : QVariant(v));
+                    }
+                    row->setText(header.size() - 2, str(p, "title"));
+                    row->setData(header.size() - 1, Qt::DisplayRole, size);
+                    row->setData(0, Qt::UserRole, i);
+                    row->setData(0, Qt::UserRole + 1, j);
+                    if (conflict)
+                        same += id;
+                    same.removeDuplicates();
+                    row->setData(0, Qt::UserRole + 2,
+                                 songName(s) + "\n" + description +
+                                     (same.size() > 1 ? "\nRelated entries\n" + same.join('\n') : ""));
+                }
+            }
+        table->header()->setStretchLastSection(false);
+        for (int c = 0; c < header.size(); ++c)
+            table->setColumnWidth(c, c == 0 && !packs && !xbox ? 56 : c == 1 || c == 2 ? 210 : 145);
+        table->setSortingEnabled(true);
+        table->sortByColumn(xbox || packs ? 0 : 1, Qt::AscendingOrder);
+        auto columns = settings.value("columns/" + mode).toByteArray();
+        if (columns.isEmpty()) {
+            for (int c = 0; c < header.size(); ++c)
+                table->setColumnHidden(c, false);
+        } else
+            table->header()->restoreState(columns);
+        table->setProperty("mode", mode);
+        filter();
+        table->setUpdatesEnabled(true);
+    }
+    void select(bool artist, bool set) {
+        if (table->property("mode") != "songs")
+            return;
+        QSet<QString> artists;
+        for (auto row : table->selectedItems()) {
+            if (row->isHidden())
+                continue;
+            auto p = packages.at(row->data(0, Qt::UserRole).toInt());
+            auto id = mark(p, row->data(0, Qt::UserRole + 1).toInt());
+            if (artist) {
+                if (!row->text(1).isEmpty())
+                    artists.insert(row->text(1).toCaseFolded());
+            } else if (!set)
+                marks.remove(id);
+            else if (str(p, "title") != "Metadata")
+                marks.insert(id);
+        }
+        if (artist)
+            for (auto p : packages) {
+                if (str(p, "title") == "Metadata")
+                    continue;
+                auto songs = p["songs"].toArray();
+                for (int j = 0; j < songs.size(); ++j)
+                    if (artists.contains(str(songs[j].toObject(), "Artist").toCaseFolded()))
+                        marks.insert(mark(p, j));
+            }
+        settings.setValue(localKey() + "/marks", QStringList(marks.values()));
+        render();
+    }
+    void preview() {
+        QStringList lines;
+        QHash<QString, QStringList> versions;
+        for (const auto &p : packages) {
+            if (str(p, "title") == "Metadata")
+                continue;
+            for (auto song : p["songs"].toArray()) {
+                auto k = key(song.toObject());
+                if (!k.isEmpty())
+                    versions[k] << str(p, "rel");
+            }
+        }
+        int count = 0, extras = 0;
+        qint64 total = 0;
+        for (auto p : packages) {
+            auto songs = p["songs"].toArray();
+            QStringList selected, other;
+            for (int i = 0; i < songs.size(); ++i) {
+                auto song = songs[i].toObject();
+                if (!marks.contains(mark(p, i))) {
+                    other << songName(song);
+                    continue;
+                }
+                selected << songName(song);
+                auto alternatives = versions.value(key(song));
+                alternatives.removeAll(str(p, "rel"));
+                if (!alternatives.empty())
+                    selected << "    Other possible versions: " + alternatives.join(", ");
+            }
+            if (selected.empty())
+                continue;
+            ++count;
+            total += p["size"].toInteger();
+            extras += other.size();
+            lines << "\n" + str(p, "rel") + "   " + bytes(p["size"].toInteger()) << selected;
+            if (!other.empty())
+                lines << "Also included:" << other;
+        }
+        info("Sync preview",
+             QString("%1 packages  ·  %2  ·  %3 extra tracks\nPreview only. No console changes.")
+                     .arg(count)
+                     .arg(bytes(total))
+                     .arg(extras) +
+                 "\n" + lines.join('\n'));
+    }
+    void safe(std::function<void()> fn) {
+        try {
+            fn();
+        } catch (std::exception &e) {
+            QMessageBox::warning(this, "Operation failed", e.what());
+        }
+    }
+    void saveColumns() {
+        auto mode = table->property("mode").toString();
+        if (!mode.isEmpty())
+            settings.setValue("columns/" + mode, table->header()->saveState());
+    }
+    void closeEvent(QCloseEvent *e) override {
+        saveColumns();
+        settings.setValue("geometry", saveGeometry());
+        QMainWindow::closeEvent(e);
+    }
+    void dragEnterEvent(QDragEnterEvent *e) override {
+        if (e->mimeData()->hasUrls())
+            e->acceptProposedAction();
+    }
+    void dropEvent(QDropEvent *e) override {
+        QStringList files;
+        for (auto url : e->mimeData()->urls())
+            if (url.isLocalFile())
+                files << url.toLocalFile();
+        safe([&] { import(files); });
+    }
+
+  public:
+    Manager() {
+        auto data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        require(QDir().mkpath(data), "Cannot create local catalogue folder");
+        db.setDatabaseName(data + "/library.sqlite");
+        require(db.open(), db.lastError().text());
+        QSqlQuery q(db);
+        require(q.exec("CREATE TABLE IF NOT EXISTS inventory(scope TEXT, id TEXT, data BLOB, PRIMARY "
+                       "KEY(scope,id))"),
+                q.lastError().text());
+        setWindowTitle("Rock Band Songs Manager 360");
+        resize(1250, 760);
+        restoreGeometry(settings.value("geometry").toByteArray());
+        setAcceptDrops(true);
+        auto bar = addToolBar("Library");
+        bar->setMovable(false);
+        auto file = menuBar()->addMenu("&Library"), sync = menuBar()->addMenu("&Sync"),
+             consoleMenu = menuBar()->addMenu("&Xbox");
+        auto action = [&](QMenu *menu, QString label, std::function<void()> fn, bool toolbar = true) {
+            auto a = menu->addAction(label);
+            connect(a, &QAction::triggered, this, [this, fn] { safe(fn); });
+            if (toolbar)
+                bar->addAction(a);
+            return a;
+        };
+        action(file, "Choose library…", [&] { choose(); }, false);
+        action(file, "Import files…", [&] {
+            import(QFileDialog::getOpenFileNames(this, "Choose packages or archives"));
+        })->setShortcut(QKeySequence::Open);
+        action(file, "Import folder…", [&] {
+            auto path = QFileDialog::getExistingDirectory(this, "Choose source folder");
+            if (!path.isEmpty())
+                import({path});
+        });
+        action(file, "Refresh index", [&] { index(); }, false);
+        action(file, "Error log", [&] { info("Session errors", errors.join('\n')); }, false);
+        bar->addSeparator();
+        action(consoleMenu, "Console profiles…", [&] { console(true); }, false);
+        action(consoleMenu, "Scan Xbox", [&] { fetch(); });
+        action(consoleMenu, "Import from Xbox", [&] {
+            require(table->property("mode") == "remote", "Select files in the Xbox files view.");
+            List files;
+            for (auto row : table->selectedItems())
+                if (!row->isHidden())
+                    files << remote.at(row->data(0, Qt::UserRole).toInt());
+            if (!files.empty())
+                import({}, files);
+        });
+        bar->addSeparator();
+        auto markAction = action(sync, "Mark songs", [&] { select(false, true); });
+        auto artist = action(sync, "Mark artist", [&] { select(true, true); });
+        auto clear = action(sync, "Unmark", [&] { select(false, false); });
+        action(sync, "Preview sync", [&] { preview(); });
+        search->setPlaceholderText("Search all columns");
+        search->setClearButtonEnabled(true);
+        search->setAccessibleName("Search library");
+        bar->addSeparator();
+        bar->addWidget(search);
+        connect(new QShortcut(QKeySequence::Find, this), &QShortcut::activated, search, [this] {
+            search->setFocus();
+            search->selectAll();
+        });
+        filterTimer.setSingleShot(true);
+        connect(search, &QLineEdit::textChanged, this, [&] { filterTimer.start(160); });
+        connect(&filterTimer, &QTimer::timeout, this, [&] { filter(); });
+        auto split = new QSplitter;
+        setCentralWidget(split);
+        split->addWidget(views);
+        views->addItems({"All songs", "Packages", "Duplicates", "ID conflicts", "Marked for sync",
+                         "Xbox files", "Unmatched Xbox", "No Xbox match", "Mismatches"});
+        views->setSpacing(4);
+        views->setCurrentRow(0);
+        views->setMaximumWidth(225);
+        auto right = new QSplitter(Qt::Vertical);
+        split->addWidget(right);
+        right->addWidget(table);
+        right->addWidget(details);
+        details->setReadOnly(true);
+        split->setSizes({175, 1075});
+        right->setSizes({520, 135});
+        table->setRootIsDecorated(false);
+        table->setUniformRowHeights(true);
+        table->setAlternatingRowColors(true);
+        table->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        table->setContextMenuPolicy(Qt::ActionsContextMenu);
+        table->addActions({markAction, artist, clear});
+        table->header()->setSectionsMovable(true);
+        table->header()->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(table->header(), &QWidget::customContextMenuRequested, this, [&](QPoint pos) {
+            QMenu menu;
+            for (int c = 0; c < table->columnCount(); ++c) {
+                auto a = menu.addAction(table->headerItem()->text(c));
+                a->setCheckable(true);
+                a->setChecked(!table->isColumnHidden(c));
+                connect(a, &QAction::toggled, this,
+                        [this, c](bool on) { table->setColumnHidden(c, !on); });
+            }
+            menu.exec(table->header()->mapToGlobal(pos));
+        });
+        connect(table, &QTreeWidget::currentItemChanged, this, [&](QTreeWidgetItem *row) {
+            details->setPlainText(row ? row->data(0, Qt::UserRole + 2).toString() : QString());
+        });
+        connect(views, &QListWidget::currentRowChanged, this, [&] { render(); });
+        statusBar()->addWidget(status, 1);
+        refresh();
+        if (root.isEmpty())
+            QTimer::singleShot(0, this, [&] { safe([&] { choose(); }); });
+    }
+};
+} // namespace
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    app.setOrganizationName("RBSM360");
+    app.setApplicationName("Rock Band Songs Manager 360");
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
+        return 1;
+    int result = 1;
+    try {
+        Manager window;
+        window.show();
+        result = app.exec();
+    } catch (std::exception &e) {
+        QMessageBox::critical(nullptr, "Startup failed", e.what());
+    }
+    curl_global_cleanup();
+    return result;
+}

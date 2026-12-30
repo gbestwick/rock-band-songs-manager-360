@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rock Band Songs Manager 360
+Comment=Organise song packages and compare with Aurora
+Exec=rbsm360
+Icon=folder-music
+Terminal=false
+Categories=AudioVideo;Utility;
