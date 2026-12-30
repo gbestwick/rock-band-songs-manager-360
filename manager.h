@@ -25,10 +25,11 @@ inline void require(bool ok, QString why) {
 }
 inline QString str(const Object &o, QString key) { return o.value(key).toString(); }
 inline QString bytes(qint64 n) { return QLocale().formattedDataSize(n); }
+bool omitted(const QStringList &rules, const QString &path);
 struct Ftp {
     QString host, user, password, roots;
     int port = 21;
-    void list(Job &, bool recursive = true) const;
+    void list(Job &, bool recursive = true, const QStringList &rules = {}) const;
     void download(Job &, Object remote, QString target) const;
     void sendPackage(Job &, QString local, QString remote, QString hash) const;
     void removePackage(Job &, QString remote, QString hash) const;

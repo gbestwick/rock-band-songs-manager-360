@@ -115,7 +115,17 @@ void Ftp::transfer(Job &job, QString path, QIODevice *dev, bool sending, QString
     require(code == CURLE_OK,
             path + " — " + QString::fromUtf8(*error ? error : curl_easy_strerror(code)));
 }
-void Ftp::list(Job &job, bool recursive) const {
+bool omitted(const QStringList &rules, const QString &path) {
+    for (const auto &rule : rules) {
+        // Keep the slash in folder rules so /Pack/ never matches /Pack2/.
+        if (rule.endsWith('/') ? path.startsWith(rule, Qt::CaseInsensitive)
+                               : path.compare(rule, Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
+}
+
+void Ftp::list(Job &job, bool recursive, const QStringList &rules) const {
     QRegularExpression unixLine(R"(^([d-])\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s(.+)$)");
     QRegularExpression dos(R"(^\d+[-/]\d+[-/]\d+\s+\S+\s+(<DIR>|\d+)\s+(.+)$)",
                            QRegularExpression::CaseInsensitiveOption);
@@ -126,7 +136,7 @@ void Ftp::list(Job &job, bool recursive) const {
         auto dir = queue.takeFirst().trimmed();
         if (!dir.endsWith('/'))
             dir += "/";
-        if (seen.contains(dir))
+        if (seen.contains(dir) || omitted(rules, dir))
             continue;
         seen.insert(dir);
         require(dir.count('/') < 40, "Too many nested folders");
@@ -162,7 +172,7 @@ void Ftp::list(Job &job, bool recursive) const {
                     "Unsupported FTP filename");
             if (folder && recursive)
                 queue << dir + name + "/";
-            else
+            else if (!omitted(rules, dir + name))
                 job.result.append(Object{{"path", dir + name}, {"size", size.toLongLong()}});
         }
     }

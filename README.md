@@ -18,6 +18,10 @@ Select files in **Xbox files** or **Unmatched Xbox**, then choose **Import from 
 
 New Xbox scans, saved inventories and imports filter out `.xex`, `.dll`, `.exe`, `.dat`, `.cfg`, `.csv`, `.xml`, `.log`, `.txt`, `.db`, `.pl`, `.png`, `.bmp`, `.jpg`, `.jpeg`, `.ttf`, `.xur`, `.xpr`, `.xzp`, `.xpu` and `.xvu` regardless of case. They also skip the specific cache files `content.bin`, `KaiContent.bin` and `ContentCache.pkg`. Other names remain eligible because a period can be part of an artist or song name.
 
+In **Xbox files** or **Unmatched Xbox**, right-click a file and choose **Mark as not a song** to ignore its exact path. Select several files to ignore them together. **Omit folder from scan** applies to the folder containing the right-clicked file and all its subfolders. Review the path and file count before confirming.
+
+Exclusions belong to the current console profile. They hide cached entries immediately and prevent future scans from entering omitted folders. They never delete files. Use **Xbox → Scan exclusions → Restore selected**, then scan again to rediscover those paths. An omitted parent folder still covers any individually restored files inside it.
+
 Progress shows the current file and total, for example **12 of 50**. Excluded Xbox files do not count toward that total. Local scans count each archive as one input file. Saving counts only new packages, so the total can change after review.
 
 Right-click column headings to choose fields. Instrument columns show raw DTA ranks. **Mark artist** includes every catalogued occurrence for that artist, including alternate versions. Review **Marked for sync** and unmark unwanted entries before previewing.

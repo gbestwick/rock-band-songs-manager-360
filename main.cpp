@@ -82,6 +82,7 @@ class Manager : public QMainWindow {
     QLabel *status = new QLabel;
     QTimer filterTimer;
     QString prefix() const { return "console/" + profile + "/"; }
+    QStringList omissions() const { return settings.value(prefix() + "omissions").toStringList(); }
     QString localKey() const { return "library:" + root; }
     void info(QString title, QString body) {
         QDialog box(this);
@@ -189,7 +190,10 @@ class Manager : public QMainWindow {
     void refresh() {
         packages = load(localKey());
         remote = load(prefix());
-        remote.removeIf(excludedXboxFile);
+        const auto rules = omissions();
+        remote.removeIf([&](const Object &r) {
+            return excludedXboxFile(r) || omitted(rules, str(r, "path"));
+        });
         auto saved = settings.value(localKey() + "/marks").toStringList();
         marks = QSet<QString>(saved.begin(), saved.end());
         render();
@@ -294,7 +298,8 @@ class Manager : public QMainWindow {
     }
     bool fetch(const Ftp &ftp) {
         Job job;
-        if (run("Scanning Aurora", job, [&] { ftp.list(job); })) {
+        const auto rules = omissions();
+        if (run("Scanning Aurora", job, [&] { ftp.list(job, true, rules); })) {
             job.result.removeIf(excludedXboxFile);
             store(prefix(), job.result, true);
             settings.setValue(prefix() + "date",
@@ -635,6 +640,75 @@ class Manager : public QMainWindow {
         require(!files.empty(), "Select at least one Xbox file.");
         return files;
     }
+    void saveOmissions(const QStringList &rules) {
+        settings.setValue(prefix() + "omissions", rules);
+        refresh();
+    }
+    void manageOmissions() {
+        auto rules = omissions();
+        QDialog dialog(this);
+        dialog.setWindowTitle("Scan exclusions — " + profile);
+        QVBoxLayout layout(&dialog);
+        layout.addWidget(new QLabel("Select entries to restore. Rescan the Xbox to rediscover omitted files."));
+        QListWidget list;
+        list.setSelectionMode(QAbstractItemView::ExtendedSelection);
+        list.addItems(rules);
+        layout.addWidget(&list);
+        QDialogButtonBox buttons(QDialogButtonBox::Cancel);
+        auto restore = buttons.addButton("Restore selected", QDialogButtonBox::AcceptRole);
+        restore->setEnabled(false);
+        connect(&list, &QListWidget::itemSelectionChanged, &dialog,
+                [&] { restore->setEnabled(!list.selectedItems().empty()); });
+        connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout.addWidget(&buttons);
+        dialog.resize(740, 380);
+        if (dialog.exec()) {
+            for (auto item : list.selectedItems())
+                rules.removeAll(item->text());
+            saveOmissions(rules);
+        }
+    }
+    void xboxMenu(QPoint pos, QAction *manage) {
+        auto row = table->itemAt(pos);
+        if (!row)
+            return;
+        if (!row->isSelected()) {
+            table->clearSelection();
+            table->setCurrentItem(row);
+            row->setSelected(true);
+        }
+        const auto files = selectedRemote();
+        const auto path = str(remote.at(row->data(0, Qt::UserRole).toInt()), "path");
+        const auto folder = path.left(path.lastIndexOf('/') + 1);
+        QMenu menu;
+        auto ignore = menu.addAction(files.size() == 1 ? "Mark as not a song"
+                                                       : QString("Ignore %1 files").arg(files.size()));
+        auto omit = menu.addAction("Omit folder from scan…");
+        omit->setEnabled(folder != "/");
+        menu.addSeparator();
+        menu.addAction(manage);
+        auto choice = menu.exec(table->viewport()->mapToGlobal(pos));
+        auto rules = omissions();
+        if (choice == ignore) {
+            for (const auto &file : files)
+                rules << str(file, "path");
+        } else if (choice == omit) {
+            auto count = std::count_if(remote.cbegin(), remote.cend(), [&](const Object &file) {
+                return str(file, "path").startsWith(folder, Qt::CaseInsensitive);
+            });
+            auto prompt = QString("Omit this folder and all subfolders from scans for %1?\n\n%2\n\n"
+                                  "%3 listed files will be hidden. No files will be deleted.")
+                              .arg(profile, folder).arg(count);
+            if (QMessageBox::question(this, "Omit folder from scan", prompt,
+                                      QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                return;
+            rules << folder;
+        } else {
+            return;
+        }
+        saveOmissions(rules);
+    }
     QString matchId(const Object &r) const {
         auto ids = matches.value(signature(str(r, "path").section('/', -1), r["size"].toInteger()));
         return ids.size() == 1 ? *ids.cbegin() : QString();
@@ -782,6 +856,7 @@ class Manager : public QMainWindow {
             }
             require(!queue.isEmpty() || !skipped.isEmpty(), "No marked packages in this library.");
         }
+        const auto rules = omissions();
         Job checks;
         if (!run("Checking local packages", checks, [&] {
                 for (int i = 0; i < queue.size(); ++i) {
@@ -791,6 +866,8 @@ class Manager : public QMainWindow {
                     require(hashFile(checks, path) == str(p, "hash"), "Local package changed: " + path);
                     if (!removal) {
                         auto target = uploadPath(p, str(p, "base"));
+                        require(!omitted(rules, target), "Destination omitted from scans: " + target +
+                                    "\nReview Xbox → Scan exclusions before uploading.");
                         bool covered = false;
                         for (auto dir : ftp.roots.split('\n', Qt::SkipEmptyParts)) {
                             dir = dir.trimmed();
@@ -960,6 +1037,7 @@ class Manager : public QMainWindow {
         action(file, "Error log", [&] { info("Session errors", errors.join('\n')); }, false);
         bar->addSeparator();
         action(consoleMenu, "Console profiles…", [&] { console(true); }, false);
+        auto manage = action(consoleMenu, "Scan exclusions…", [&] { manageOmissions(); }, false);
         action(consoleMenu, "Scan Xbox", [&] {
             auto ftp = console(false);
             if (!ftp.host.isEmpty())
@@ -1011,8 +1089,14 @@ class Manager : public QMainWindow {
         table->setUniformRowHeights(true);
         table->setAlternatingRowColors(true);
         table->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        table->setContextMenuPolicy(Qt::ActionsContextMenu);
-        table->addActions({markAction, artist, clear});
+        table->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(table, &QTreeWidget::customContextMenuRequested, this,
+                [this, manage, markAction, artist, clear](QPoint pos) {
+            if (table->property("mode") == "remote")
+                safe([&] { xboxMenu(pos, manage); });
+            else if (table->property("mode") == "songs")
+                QMenu::exec({markAction, artist, clear}, table->viewport()->mapToGlobal(pos), nullptr, table);
+        });
         table->header()->setSectionsMovable(true);
         table->header()->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(table->header(), &QWidget::customContextMenuRequested, this, [&](QPoint pos) {
