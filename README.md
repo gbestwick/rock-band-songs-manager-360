@@ -2,7 +2,7 @@
 
 A desktop application for organising a Rock Band Deluxe song library and comparing it with an Xbox 360 running Aurora.
 
-**0.1.0 development preview.** Download an artifact from a successful [desktop build](https://github.com/gbestwick/rock-band-songs-manager-360/actions/workflows/build.yml) or build from source. Aurora compatibility and cross-platform packaging still need hands-on verification.
+**0.2.0 development preview.** Download an artifact from a successful [desktop build](https://github.com/gbestwick/rock-band-songs-manager-360/actions/workflows/build.yml) or build from source. The new console write operations still need hands-on verification with Aurora.
 
 ## Getting started
 
@@ -24,7 +24,17 @@ Right-click column headings to choose fields. Instrument columns show raw DTA ra
 
 Use **Library → Refresh index** to discover packages added by another computer. Refresh adds or updates entries and preserves previously indexed files, so externally deleted files can still appear. Each computer has independent marks, aliases and snapshots. Use one importer at a time per shared folder.
 
-**Songs are the unit of selection. Packages are the unit of transfer and removal.** Marking one song in a 12-song pack will show the other 11 songs and the size of the full pack before any transfer. The first milestone leaves the Xbox unchanged.
+## Console transfers
+
+**Import from Xbox** skips a unique filename or alias and size match if the local file is readable and still has the expected size. Use **Xbox → Force download** to inspect those files anyway. The usual byte comparison still applies before the library discards a duplicate.
+
+**Sync → Upload marked** rescans the console and lets you choose storage. The queue skips likely matches on scanned drives. The app reads the Title ID and content type from each [STFS header](https://free60.org/System-Software/Formats/STFS/) to select the game folder and `00000001` or `00000002` under the drive's `Content/0000000000000000` folder. The destination must be covered by your scan settings. The review lists every destination, the total space required and all included songs. Check available console space before starting.
+
+Uploads use a temporary filename. The app can create missing destination directories. It reads the uploaded data back, compares its SHA-256 digest and checks for a destination conflict before renaming. Avoid concurrent writes to the same folder. Aurora must support FTP rename commands. A lost connection can leave a temporary `.part` file.
+
+**Xbox → Remove selected packages** works on explicitly selected Xbox files. Review the console, paths and every song before confirming. A possible last copy means no other matched package outside the selection shows that artist and title. This estimate depends on the scan scope and metadata. The app requires a readable local backup that matches the catalogue hash and reads the Xbox file back to verify that same hash before issuing a deletion. A mismatch stops the queue. Clearing sync marks never deletes anything.
+
+Queues run in order. The dialog shows the file number, byte progress, speed and estimated time for the current transfer when available. Transient listing, download and staged upload failures get up to two retries. Rename and delete commands are never automatically retried. Cancellation leaves completed transfers in place. The app requests a fresh inventory after a write queue ends. **Xbox → Transfer history** shows up to 500 recent entries on this computer.
 
 ## Platforms and tools
 

@@ -40,12 +40,25 @@ QString songName(Object s) { return str(s, "Artist") + " — " + str(s, "Song");
 QString signature(QString name, qint64 size) {
     return name.toCaseFolded() + "\n" + QString::number(size);
 }
-QStringList names(const Object &p) { return p["aliases"].toVariant().toStringList(); }
+QString consoleName(const Object &p) {
+    auto name = str(p, "name");
+    static const QRegularExpression portable(R"(^[a-zA-Z0-9_(). -]{1,42}$)");
+    if (!portable.match(name).hasMatch() || name.endsWith('.') || name.trimmed() != name)
+        return str(p, "hash").left(40);
+    return name;
+}
+QStringList names(const Object &p) {
+    auto aliases = p["aliases"].toVariant().toStringList();
+    auto target = consoleName(p);
+    if (!aliases.contains(target))
+        aliases << target;
+    return aliases;
+}
 bool excludedXboxFile(const Object &file) {
     // A period can also be part of an artist or song name.
-    static const QSet<QString> excluded{
-        "xex", "dll", "exe", "dat", "cfg", "csv", "xml", "log", "txt", "db", "pl",
-        "png", "bmp", "jpg", "jpeg", "ttf", "xur", "xpr", "xzp", "xpu", "xvu"};
+    static const QSet<QString> excluded{"xex", "dll", "exe", "dat", "cfg", "csv", "xml",  "log",
+                                        "txt", "db",  "pl",  "png", "bmp", "jpg", "jpeg", "ttf",
+                                        "xur", "xpr", "xzp", "xpu", "xvu", "part"};
     static const QSet<QString> cacheFiles{"content.bin", "kaicontent.bin", "contentcache.pkg"};
     const QFileInfo path(str(file, "path").trimmed());
     return excluded.contains(path.suffix().toLower()) || cacheFiles.contains(path.fileName().toLower());
@@ -58,6 +71,7 @@ class Manager : public QMainWindow {
     QString profile = settings.value("profile", "Xbox 360").toString();
     QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE");
     List packages, remote;
+    QHash<QString, QSet<QString>> matches;
     QStringList errors;
     QSet<QString> marks;
     QHash<QString, QString> passwords;
@@ -100,7 +114,16 @@ class Manager : public QMainWindow {
         QTimer timer;
         connect(&timer, &QTimer::timeout, &box, [&] {
             QMutexLocker lock(&mutex);
-            box.setLabelText(box.fontMetrics().elidedText(current, Qt::ElideMiddle, 410));
+            auto label = box.fontMetrics().elidedText(current, Qt::ElideMiddle, 410);
+            auto total = job.length.load(), done = job.transferred.load(), speed = job.rate.load();
+            if (total > 0 && done <= total) {
+                label +=
+                    QString("\n%1%   %2 / %3").arg(done * 100 / total).arg(bytes(done), bytes(total));
+                if (speed > 0)
+                    label +=
+                        QString("   %1/s   ~%2 s left").arg(bytes(speed)).arg((total - done) / speed);
+            }
+            box.setLabelText(label);
         });
         timer.start(150);
         box.show();
@@ -118,6 +141,13 @@ class Manager : public QMainWindow {
         disconnect(cancel);
         box.hide();
         setEnabled(true);
+        if (!job.history.isEmpty()) {
+            auto history = settings.value("transferHistory").toStringList();
+            for (const auto &entry : job.history)
+                history.prepend(QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm") + "  " +
+                                profile + "  " + entry);
+            settings.setValue("transferHistory", history.mid(0, 500));
+        }
         if (!job.errors.empty()) {
             errors += job.errors;
             info(title + " — report", job.errors.join('\n'));
@@ -262,10 +292,7 @@ class Manager : public QMainWindow {
         refresh();
         return ftp;
     }
-    void fetch() {
-        auto ftp = console(false);
-        if (ftp.host.isEmpty())
-            return;
+    bool fetch(const Ftp &ftp) {
         Job job;
         if (run("Scanning Aurora", job, [&] { ftp.list(job); })) {
             job.result.removeIf(excludedXboxFile);
@@ -274,14 +301,14 @@ class Manager : public QMainWindow {
                               QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm"));
             views->setCurrentRow(5);
             refresh();
+            return true;
         }
+        return false;
     }
-    void import(QStringList paths, List downloads = {}) {
-        const auto skipped = downloads.removeIf(excludedXboxFile);
+    void import(QStringList paths, List downloads = {}, bool force = false) {
+        downloads.removeIf(excludedXboxFile);
+        qsizetype skipped = 0;
         if (paths.empty() && downloads.empty()) {
-            if (skipped)
-                QMessageBox::information(this, "Import from Xbox",
-                                         "All selected files have excluded extensions. Nothing downloaded.");
             return;
         }
         if (root.isEmpty())
@@ -302,6 +329,28 @@ class Manager : public QMainWindow {
         require(scratch.isValid(), "Cannot create import directory: " + scratch.errorString());
         Job job;
         if (!run(xbox ? "Importing from Xbox" : "Inspecting files", job, [&] {
+                if (xbox && !force) {
+                    QHash<QString, QString> locations;
+                    for (const auto &p : packages)
+                        locations.insert(str(p, "hash"), str(p, "rel"));
+                    List needed;
+                    for (int i = 0; i < downloads.size(); ++i) {
+                        job.check();
+                        const auto &r = downloads.at(i);
+                        job.item(i + 1, downloads.size(), "Checking local matches");
+                        auto id = matchId(r);
+                        if (!id.isEmpty()) {
+                            QFileInfo local(QDir(root).filePath(locations.value(id)));
+                            if (local.isFile() && local.isReadable() &&
+                                local.size() == r["size"].toInteger()) {
+                                ++skipped;
+                                continue;
+                            }
+                        }
+                        needed << r;
+                    }
+                    downloads = needed;
+                }
                 scan(job, paths, root, packages, scratch.path(), false, downloads, ftp);
             }))
             return;
@@ -326,7 +375,11 @@ class Manager : public QMainWindow {
             }
         }
         if (job.result.empty()) {
-            QMessageBox::information(this, "Import", "No song packages found.");
+            QMessageBox::information(this, "Import",
+                                     skipped && downloads.empty()
+                                         ? "All selected files likely exist locally. Use Xbox → Force "
+                                           "download to inspect them anyway."
+                                         : "No song packages found.");
             return;
         }
         auto summary = QString("%1 new files · %2 song entries · %3\n%4 identical copies skipped · %5 "
@@ -339,13 +392,12 @@ class Manager : public QMainWindow {
                            .arg(job.errors.size())
                            .arg(root);
         if (skipped)
-            summary.prepend(QString("Skipped %1 files by extension before downloading.\n").arg(skipped));
+            summary.prepend(QString("Skipped %1 likely local matches.\n").arg(skipped));
         if (QMessageBox::question(this, "Review import", summary) != QMessageBox::Yes)
             return;
         Job copy;
-        run("Saving packages", copy, [&] {
-            publish(copy, root, job.result, xbox ? scratch.path() : QString());
-        });
+        run("Saving packages", copy,
+            [&] { publish(copy, root, job.result, xbox ? scratch.path() : QString()); });
         store(localKey(), copy.result);
         views->setCurrentRow(0);
         refresh();
@@ -387,13 +439,14 @@ class Manager : public QMainWindow {
         table->setColumnCount(header.size());
         table->setHeaderLabels(header);
         QHash<QString, QStringList> related, ids;
-        QHash<QString, QSet<QString>> matches, filenames;
-        QHash<QString, qsizetype> songCounts;
+        matches.clear();
+        QHash<QString, QSet<QString>> filenames;
+        QHash<QString, Object> byHash;
         QSet<QString> remoteNames, remotePairs;
         for (auto p : packages) {
             const auto total = p["songs"].toArray().size();
             if (xbox)
-                songCounts.insert(str(p, "hash"), total);
+                byHash.insert(str(p, "hash"), p);
             if (str(p, "title") != "Metadata")
                 for (auto a : names(p)) {
                     matches[signature(a, p["size"].toInteger())].insert(str(p, "hash"));
@@ -401,8 +454,9 @@ class Manager : public QMainWindow {
                 }
             for (auto s : p["songs"].toArray()) {
                 auto o = s.toObject();
-                auto desc = songName(o) + "  ·  " + str(p, "rel") +
-                            (total == 1 ? QString("  ·  1 track") : QString("  ·  %1 tracks").arg(total));
+                auto desc =
+                    songName(o) + "  ·  " + str(p, "rel") +
+                    (total == 1 ? QString("  ·  1 track") : QString("  ·  %1 tracks").arg(total));
                 if (!key(o).isEmpty())
                     related[key(o)] << desc;
                 if (!str(o, "ID").isEmpty())
@@ -428,11 +482,17 @@ class Manager : public QMainWindow {
             auto row = new QTreeWidgetItem(table, {name, QString(), state, path});
             row->setData(1, Qt::DisplayRole, size);
             row->setData(0, Qt::UserRole, i);
-            QString estimate = "Song count unknown";
+            QString estimate = "Removal blocked until a unique local backup is identified.";
             if (count == 1) {
-                const auto total = songCounts.value(*matches[sig].cbegin());
-                row->setData(4, Qt::DisplayRole, total);
-                estimate = QString("Estimated songs in package: %1 (filename and size match)").arg(total);
+                auto candidate = byHash.value(matchId(r));
+                auto tracks = candidate.value("songs").toArray();
+                row->setData(4, Qt::DisplayRole, tracks.size());
+                estimate = QString("Estimated songs in package: %1 (filename and size match)\nBackup "
+                                   "pending verification: %2")
+                               .arg(tracks.size())
+                               .arg(str(candidate, "rel"));
+                for (auto song : tracks)
+                    estimate += "\n" + songName(song.toObject());
             }
             row->setData(0, Qt::UserRole + 2, path + "\n" + estimate);
         }
@@ -459,8 +519,8 @@ class Manager : public QMainWindow {
                     continue;
                 if (view == 8 && state != "Size mismatch" && state != "Ambiguous")
                     continue;
-                auto description = QString("Songs in package: %1\n").arg(songs.size()) +
-                                   str(p, "rel") + "\nKnown names: " + names(p).join(", ") +
+                auto description = QString("Songs in package: %1\n").arg(songs.size()) + str(p, "rel") +
+                                   "\nKnown names: " + names(p).join(", ") +
                                    "\nImported from: " + str(p, "origin");
                 if (packs) {
                     auto row = new QTreeWidgetItem(
@@ -565,6 +625,223 @@ class Manager : public QMainWindow {
             }
         settings.setValue(localKey() + "/marks", QStringList(marks.values()));
         render();
+    }
+    List selectedRemote() const {
+        require(table->property("mode") == "remote", "Select files in the Xbox files view.");
+        List files;
+        for (auto row : table->selectedItems())
+            if (!row->isHidden())
+                files << remote.at(row->data(0, Qt::UserRole).toInt());
+        require(!files.empty(), "Select at least one Xbox file.");
+        return files;
+    }
+    QString matchId(const Object &r) const {
+        auto ids = matches.value(signature(str(r, "path").section('/', -1), r["size"].toInteger()));
+        return ids.size() == 1 ? *ids.cbegin() : QString();
+    }
+    QString uploadPath(const Object &p, const QString &base) const {
+        QFile file(QDir(root).filePath(str(p, "rel")));
+        require(file.open(QIODevice::ReadOnly) && file.seek(0x344),
+                "Cannot read package header: " + file.fileName());
+        auto header = file.read(32);
+        QString type = header.left(4).toHex();
+        QString title = header.mid(28, 4).toHex().toUpper();
+        require(header.size() == 32 && title == str(p, "title") &&
+                    (type == "00000001" || type == "00000002"),
+                "Unsupported or changed package header: " + file.fileName());
+        return base + "/" + title + "/" + type + "/" + consoleName(p);
+    }
+    bool reviewQueue(bool removal, const Ftp &ftp, const List &queue, const QSet<QString> &remaining,
+                     QStringList skipped) {
+        QStringList details;
+        qint64 total = 0;
+        for (const auto &p : queue) {
+            total += p["size"].toInteger();
+            details << str(p, "path") + "   " + bytes(p["size"].toInteger());
+            if (removal)
+                details << "Local backup: " + str(p, "rel");
+            auto songs = p["songs"].toArray();
+            details << QString("Songs in package: %1").arg(songs.size());
+            for (int i = 0; i < songs.size(); ++i) {
+                auto s = songs[i].toObject();
+                auto note =
+                    removal ? (remaining.contains(key(s)) ? "Possible other copy" : "Possible LAST copy")
+                            : (marks.contains(mark(p, i)) ? "Marked" : "Also included");
+                details << QString("    %1 — %2").arg(note, songName(s));
+            }
+            details << "";
+        }
+        if (!skipped.empty())
+            details << "Skipped" << skipped;
+        if (queue.empty()) {
+            info("Nothing queued", details.join('\n'));
+            return false;
+        }
+        QDialog dlg(this);
+        dlg.setWindowTitle(removal ? "Review Xbox package removal" : "Review Xbox upload queue");
+        QVBoxLayout layout(&dlg);
+        QLabel label;
+        label.setTextFormat(Qt::PlainText);
+        label.setText(
+            QString("%1 (%2)   •   %3 whole packages   •   %4\n%5")
+                .arg(profile, ftp.host)
+                .arg(queue.size())
+                .arg(
+                    bytes(total),
+                    removal
+                        ? "Local backups checked. Each Xbox file must match before deletion.\nLast-copy "
+                          "warnings are estimates based on the other scanned packages."
+                        : "Each upload will be read back and verified before it is installed."));
+        layout.addWidget(&label);
+        QPlainTextEdit items(details.join('\n'));
+        items.setReadOnly(true);
+        layout.addWidget(&items);
+        QDialogButtonBox buttons(QDialogButtonBox::Cancel);
+        auto go = buttons.addButton(removal ? "Delete entire packages from Xbox" : "Start uploads",
+                                    QDialogButtonBox::ActionRole);
+        go->setAutoDefault(false);
+        buttons.button(QDialogButtonBox::Cancel)->setDefault(true);
+        connect(go, &QPushButton::clicked, &dlg, &QDialog::accept);
+        connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        layout.addWidget(&buttons);
+        dlg.resize(860, 560);
+        return dlg.exec() == QDialog::Accepted;
+    }
+    void transferQueue(bool removal) {
+        require(!root.isEmpty(), "Choose a library first.");
+        QHash<QString, qint64> selected;
+        if (removal) {
+            for (auto r : selectedRemote())
+                selected[str(r, "path")] = r["size"].toInteger();
+        } else
+            require(!marks.empty(), "Mark songs or artists before uploading.");
+        auto savedProfile = profile;
+        auto ftp = console(false);
+        if (ftp.host.isEmpty())
+            return;
+        require(!removal || savedProfile == profile, "Reselect packages on the new console.");
+        if (!fetch(ftp))
+            return;
+        QHash<QString, Object> local;
+        for (auto p : packages)
+            if (str(p, "title") != "Metadata")
+                local.insert(str(p, "hash"), p);
+        QStringList bases, skipped;
+        QSet<QString> present, remaining, occupied;
+        List queue;
+        const QRegularExpression content(R"(^(/[^/]+/Content/0000000000000000)(?:/|$))",
+                                         QRegularExpression::CaseInsensitiveOption);
+        for (auto r : remote) {
+            auto path = str(r, "path"), id = matchId(r);
+            occupied.insert(path.toCaseFolded());
+            auto base = content.match(path).captured(1);
+            if (!base.isEmpty() && !bases.contains(base, Qt::CaseInsensitive))
+                bases << base;
+            if (removal && selected.contains(path)) {
+                require(selected.take(path) == r["size"].toInteger() && !id.isEmpty() &&
+                            local.contains(id),
+                        "Cannot identify an unchanged local backup for " + path + ". Import it first.");
+                auto p = local.value(id);
+                p["path"] = path;
+                queue << p;
+            } else if (!id.isEmpty()) {
+                present.insert(id);
+                if (removal)
+                    for (auto song : local.value(id)["songs"].toArray()) {
+                        auto k = key(song.toObject());
+                        if (!k.isEmpty())
+                            remaining.insert(k);
+                    }
+            }
+        }
+        require(selected.empty(), "The Xbox listing changed. Review the refreshed inventory.");
+        if (!removal) {
+            for (auto dir : ftp.roots.split('\n')) {
+                auto base = content.match(dir.trimmed()).captured(1);
+                if (!base.isEmpty() && !bases.contains(base, Qt::CaseInsensitive))
+                    bases << base;
+            }
+            require(!bases.empty(), "Scan a drive's Content/0000000000000000 folder first.");
+            bool ok = false;
+            auto base = QInputDialog::getItem(this, "Upload destination", "Console storage", bases, 0,
+                                              false, &ok);
+            if (!ok)
+                return;
+            for (auto p : packages) {
+                bool wanted = false;
+                for (int i = 0; i < p["songs"].toArray().size(); ++i)
+                    wanted |= marks.contains(mark(p, i));
+                if (!wanted || str(p, "title") == "Metadata")
+                    continue;
+                if (present.contains(str(p, "hash"))) {
+                    skipped << "Likely on console: " + str(p, "name");
+                    continue;
+                }
+                p["base"] = base;
+                queue << p;
+            }
+            require(!queue.isEmpty() || !skipped.isEmpty(), "No marked packages in this library.");
+        }
+        Job checks;
+        if (!run("Checking local packages", checks, [&] {
+                for (int i = 0; i < queue.size(); ++i) {
+                    auto &p = queue[i];
+                    checks.item(i + 1, queue.size(), str(p, "name"));
+                    auto path = QDir(root).filePath(str(p, "rel"));
+                    require(hashFile(checks, path) == str(p, "hash"), "Local package changed: " + path);
+                    if (!removal) {
+                        auto target = uploadPath(p, str(p, "base"));
+                        bool covered = false;
+                        for (auto dir : ftp.roots.split('\n', Qt::SkipEmptyParts)) {
+                            dir = dir.trimmed();
+                            if (!dir.endsWith('/'))
+                                dir += "/";
+                            if (target.startsWith(dir, Qt::CaseInsensitive))
+                                covered = true;
+                        }
+                        require(covered,
+                                "Add the destination to the profile's scan folders first: " + target);
+                        require(!occupied.contains(target.toCaseFolded()),
+                                "Destination conflict: " + target);
+                        occupied.insert(target.toCaseFolded());
+                        p["path"] = target;
+                    }
+                }
+            }))
+            return;
+        if (!reviewQueue(removal, ftp, queue, remaining, skipped))
+            return;
+        Job job;
+        int completed = 0;
+        run(removal ? "Verify and remove" : "Upload and verify", job, [&] {
+            for (const auto &p : queue) {
+                job.check();
+                auto path = str(p, "path"), hash = str(p, "hash"),
+                     source = QDir(root).filePath(str(p, "rel"));
+                job.item(completed + 1, queue.size(), "Checking local copy — " + path);
+                try {
+                    require(hashFile(job, source) == hash, "Backup unavailable or changed: " + source);
+                    job.item(completed + 1, queue.size(),
+                             (removal ? "Verify before removal — " : "Upload and read back — ") + path);
+                    if (removal)
+                        ftp.removePackage(job, path, hash);
+                    else
+                        ftp.sendPackage(job, source, path, hash);
+                    job.history << (removal ? "Removed " : "Uploaded ") + path;
+                    ++completed;
+                } catch (const std::exception &e) {
+                    job.history << "Stopped — check " + path + " — " + e.what();
+                    throw;
+                }
+            }
+        });
+        auto result = QString("%1 of %2 packages completed.").arg(completed).arg(queue.size());
+        if (!fetch(ftp)) {
+            settings.setValue(prefix() + "date", "Refresh required");
+            filter();
+            result += " Scan again before relying on this inventory.";
+        }
+        info("Transfer results", result + "\n" + job.history.join('\n'));
     }
     void preview() {
         QStringList lines;
@@ -683,21 +960,26 @@ class Manager : public QMainWindow {
         action(file, "Error log", [&] { info("Session errors", errors.join('\n')); }, false);
         bar->addSeparator();
         action(consoleMenu, "Console profiles…", [&] { console(true); }, false);
-        action(consoleMenu, "Scan Xbox", [&] { fetch(); });
-        action(consoleMenu, "Import from Xbox", [&] {
-            require(table->property("mode") == "remote", "Select files in the Xbox files view.");
-            List files;
-            for (auto row : table->selectedItems())
-                if (!row->isHidden())
-                    files << remote.at(row->data(0, Qt::UserRole).toInt());
-            if (!files.empty())
-                import({}, files);
+        action(consoleMenu, "Scan Xbox", [&] {
+            auto ftp = console(false);
+            if (!ftp.host.isEmpty())
+                fetch(ftp);
         });
+        action(consoleMenu, "Import from Xbox", [&] { import({}, selectedRemote()); });
+        action(consoleMenu, "Force download…", [&] { import({}, selectedRemote(), true); }, false);
+        action(consoleMenu, "Remove selected packages…", [&] { transferQueue(true); }, false);
+        action(
+            consoleMenu, "Transfer history",
+            [&] {
+                info("Transfer history", settings.value("transferHistory").toStringList().join('\n'));
+            },
+            false);
         bar->addSeparator();
         auto markAction = action(sync, "Mark songs", [&] { select(false, true); });
         auto artist = action(sync, "Mark artist", [&] { select(true, true); });
         auto clear = action(sync, "Unmark", [&] { select(false, false); });
         action(sync, "Preview sync", [&] { preview(); });
+        action(sync, "Upload marked…", [&] { transferQueue(false); });
         search->setPlaceholderText("Search all columns");
         search->setClearButtonEnabled(true);
         search->setAccessibleName("Search library");

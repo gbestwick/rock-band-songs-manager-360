@@ -25,9 +25,11 @@ With the share disconnected, the last catalogue remains searchable. With the con
 
 ## Milestone 2 — Transfer complete packages
 
-- [ ] Upload reviewed packages to a selected console and storage location.
-- [ ] Provide a transfer queue with progress, cancellation, retries and verification.
-- [ ] Allow explicit removal of a complete package after showing its path and affected songs. Refresh the inventory after changes.
+- [x] Skip likely local matches during downloads, with a manual override.
+- [x] Upload reviewed packages to a selected console and storage location.
+- [x] Provide a transfer queue with progress, cancellation, retries, verification and history.
+- [x] Allow explicit removal of a complete package after showing its path and affected songs. Verify the backup and refresh the inventory after changes.
+- [ ] Validate upload, cancellation, rename, backup checks and removal against a live Aurora console.
 
 ## Later releases
 

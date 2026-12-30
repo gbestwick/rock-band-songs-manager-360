@@ -5,6 +5,8 @@ using Object = QJsonObject;
 using List = QList<Object>;
 struct Job {
     std::atomic_bool cancel{false};
+    std::atomic<qint64> transferred{0}, length{0}, rate{0};
+    QStringList history;
     QStringList errors;
     List result;
     std::function<void(QString)> progress;
@@ -26,15 +28,17 @@ inline QString bytes(qint64 n) { return QLocale().formattedDataSize(n); }
 struct Ftp {
     QString host, user, password, roots;
     int port = 21;
-    void list(Job &) const;
+    void list(Job &, bool recursive = true) const;
     void download(Job &, Object remote, QString target) const;
-    void upload(Job &, QString local, QString remote) const;
-    void removePackage(Job &, QString remote) const;
+    void sendPackage(Job &, QString local, QString remote, QString hash) const;
+    void removePackage(Job &, QString remote, QString hash) const;
+    void verify(Job &, QString remote, QString hash) const;
 
   private:
     void transfer(Job &, QString path, QIODevice *device, bool upload = false,
-                  QString command = {}) const;
+                  QStringList commands = {}) const;
 };
+QString hashFile(Job &, QString path, QIODevice *copy = nullptr, QString compare = {});
 void scan(Job &, QStringList inputs, QString root, List known, QString scratch, bool rebuild = false,
           const List &downloads = {}, const Ftp &ftp = {});
 void publish(Job &, QString root, List pending, QString staging);

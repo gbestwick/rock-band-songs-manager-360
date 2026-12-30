@@ -71,4 +71,4 @@ Start with a persistent **Marked for sync** filter. Marking an artist selects al
 
 The preview counts each selected package once, totals the transfer size and lists additional songs included in each pack. For example, marking two songs in one 12-song pack schedules one package and identifies the other ten tracks. Clearing a mark never deletes content.
 
-The first milestone stops at the preview. Later console removal must start from an explicit package selection, show the exact console path and every affected track, and require confirmation. Never infer a deletion from a missing mark, a duplicate indicator or an FTP listing match.
+The preview is read-only. Uploads and removals use separate [reviewed transfer queues](README.md#console-transfers). Console removal must start from an explicit package selection, show the exact console path and every affected track, and require confirmation. Never infer a deletion from a missing mark, a duplicate indicator or an FTP listing match.

@@ -2,8 +2,7 @@
 #include "manager.h"
 #include <algorithm>
 namespace fs = std::filesystem;
-namespace {
-QString hashFile(Job &job, QString path, QIODevice *copy = nullptr, QString compare = {}) {
+QString hashFile(Job &job, QString path, QIODevice *copy, QString compare) {
     QFile f(path), other(compare);
     require(f.open(QIODevice::ReadOnly), path + " — cannot read");
     if (!compare.isEmpty())
@@ -24,6 +23,7 @@ QString hashFile(Job &job, QString path, QIODevice *copy = nullptr, QString comp
     }
     return hash.result().toHex();
 }
+namespace {
 QString text(const std::string &s) { return QString::fromStdString(s); }
 Object metadata(const Song &s) {
     Object o{{"Artist", text(s.artist)}, {"Song", text(s.name)}, {"Album", text(s.album)},
@@ -99,7 +99,9 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
                 QJsonArray aliases = old.value("aliases").toArray();
                 if (!aliases.contains(name))
                     aliases.append(name);
-                if (batch || (!rebuild && !old.empty())) {
+                // A cached match can outlive its file. Reimport missing packages.
+                if (batch || (!rebuild && old.contains("rel") &&
+                              QFileInfo::exists(QDir(root).filePath(str(old, "rel"))))) {
                     auto existing = str(old, "source");
                     if (existing.isEmpty())
                         existing = QDir(root).filePath(str(old, "rel"));
@@ -155,10 +157,13 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
         try {
             ftp.download(job, file, dest);
         } catch (const std::exception &e) {
+            job.history << "Download stopped — " + remote;
             job.check();
-            job.errors << QString("Stopped at %1 of %2: %3").arg(i + 1).arg(downloads.size()).arg(e.what());
+            job.errors
+                << QString("Stopped at %1 of %2: %3").arg(i + 1).arg(downloads.size()).arg(e.what());
             break;
         }
+        job.history << "Downloaded " + remote;
         const auto before = job.result.size();
         inspect(dest, remote);
         // Only a newly staged package needs its file to survive until review.

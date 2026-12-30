@@ -13,8 +13,18 @@ size_t sendFile(char *data, size_t n, size_t size, void *in) {
     auto got = static_cast<QIODevice *>(in)->read(data, n * size);
     return got < 0 ? CURL_READFUNC_ABORT : got;
 }
-int progress(void *job, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-    return static_cast<Job *>(job)->cancel.load();
+struct Meter {
+    Job &job;
+    QElapsedTimer timer;
+};
+int progress(void *data, curl_off_t dl, curl_off_t received, curl_off_t ul, curl_off_t sent) {
+    auto &meter = *static_cast<Meter *>(data);
+    auto &job = meter.job;
+    job.length = dl + ul;
+    job.transferred = received + sent;
+    auto ms = meter.timer.elapsed();
+    job.rate = ms > 0 ? (received + sent) * 1000 / ms : 0;
+    return job.cancel.load();
 }
 bool valid(QString path) {
     return path.startsWith('/') &&
@@ -23,7 +33,7 @@ bool valid(QString path) {
 }
 } // namespace
 
-void Ftp::transfer(Job &job, QString path, QIODevice *dev, bool sending, QString command) const {
+void Ftp::transfer(Job &job, QString path, QIODevice *dev, bool sending, QStringList commands) const {
     job.check();
     require(valid(path) && !host.isEmpty(), "Invalid FTP host or path");
     QUrl url;
@@ -48,28 +58,64 @@ void Ftp::transfer(Job &job, QString path, QIODevice *dev, bool sending, QString
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, progress);
-    curl_easy_setopt(c, CURLOPT_XFERINFODATA, &job);
+    Meter meter{job, {}};
+    meter.timer.start();
+    curl_easy_setopt(c, CURLOPT_XFERINFODATA, &meter);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, receive);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, dev);
     if (sending) {
         curl_easy_setopt(c, CURLOPT_UPLOAD, 1L);
+        curl_easy_setopt(c, CURLOPT_FTP_CREATE_MISSING_DIRS, long(CURLFTP_CREATE_DIR_RETRY));
         curl_easy_setopt(c, CURLOPT_READFUNCTION, sendFile);
         curl_easy_setopt(c, CURLOPT_READDATA, dev);
         curl_easy_setopt(c, CURLOPT_INFILESIZE_LARGE, curl_off_t(dev->size()));
     }
     curl_slist *cmds = nullptr;
-    if (!command.isEmpty()) {
-        cmds = curl_slist_append(nullptr, command.toUtf8().constData());
-        require(cmds, "FTP command allocation failed");
+    if (!commands.isEmpty()) {
+        for (const auto &command : commands) {
+            auto next = curl_slist_append(cmds, command.toUtf8().constData());
+            if (!next) {
+                curl_slist_free_all(cmds);
+                throw std::runtime_error("FTP command allocation failed");
+            }
+            cmds = next;
+        }
         curl_easy_setopt(c, CURLOPT_QUOTE, cmds);
         curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
     }
-    auto code = curl_easy_perform(c);
+    CURLcode code;
+    for (int attempt = 1;; ++attempt) {
+        job.check();
+        meter.timer.restart();
+        code = curl_easy_perform(c);
+        // Only retry transient failures on reads and uploads to our private staging name.
+        if (attempt >= 3 || cmds || job.cancel ||
+            (code != CURLE_OPERATION_TIMEDOUT && code != CURLE_COULDNT_CONNECT &&
+             code != CURLE_PARTIAL_FILE && code != CURLE_RECV_ERROR && code != CURLE_SEND_ERROR))
+            break;
+        if (dev->isSequential())
+            break;
+        if (!sending) {
+            if (auto *file = qobject_cast<QFile *>(dev)) {
+                if (!file->resize(0))
+                    break;
+            } else if (auto *buffer = qobject_cast<QBuffer *>(dev)) {
+                buffer->buffer().clear();
+            } else {
+                break;
+            }
+        }
+        if (!dev->seek(0))
+            break;
+        job.history << QString("Retry %1 of 2 — %2").arg(attempt).arg(path);
+        QThread::msleep(300 * attempt);
+    }
+    job.length = 0;
     curl_slist_free_all(cmds);
     require(code == CURLE_OK,
             path + " — " + QString::fromUtf8(*error ? error : curl_easy_strerror(code)));
 }
-void Ftp::list(Job &job) const {
+void Ftp::list(Job &job, bool recursive) const {
     QRegularExpression unixLine(R"(^([d-])\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s(.+)$)");
     QRegularExpression dos(R"(^\d+[-/]\d+[-/]\d+\s+\S+\s+(<DIR>|\d+)\s+(.+)$)",
                            QRegularExpression::CaseInsensitiveOption);
@@ -84,7 +130,8 @@ void Ftp::list(Job &job) const {
             continue;
         seen.insert(dir);
         require(dir.count('/') < 40, "Too many nested folders");
-        job.progress(dir);
+        if (recursive)
+            job.progress(dir);
         QByteArray data;
         QBuffer out(&data);
         out.open(QIODevice::WriteOnly);
@@ -113,7 +160,7 @@ void Ftp::list(Job &job) const {
             require(!name.contains('/') && valid(dir + name) &&
                         !name.contains(QChar::ReplacementCharacter),
                     "Unsupported FTP filename");
-            if (folder)
+            if (folder && recursive)
                 queue << dir + name + "/";
             else
                 job.result.append(Object{{"path", dir + name}, {"size", size.toLongLong()}});
@@ -125,9 +172,9 @@ void Ftp::download(Job &job, Object remote, QString target) const {
     const auto path = str(remote, "path");
     const QStorageInfo storage(QFileInfo(target).absolutePath());
     if (storage.isReady() && storage.bytesAvailable() >= 0)
-        require(storage.bytesAvailable() >= expected,
-                path + " needs " + bytes(expected) + " but the library has " +
-                    bytes(storage.bytesAvailable()) + " free");
+        require(storage.bytesAvailable() >= expected, path + " needs " + bytes(expected) +
+                                                          " but the library has " +
+                                                          bytes(storage.bytesAvailable()) + " free");
     QFile file(target);
     if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
         throw std::runtime_error((target + " — " + file.errorString()).toStdString());
@@ -142,13 +189,52 @@ void Ftp::download(Job &job, Object remote, QString target) const {
         throw std::runtime_error((target + " — " + file.errorString()).toStdString());
     require(file.size() == expected, "Incomplete download: " + path);
 }
-void Ftp::upload(Job &job, QString local, QString remote) const {
-    QFile file(local);
-    require(file.open(QIODevice::ReadOnly), file.errorString());
-    require(!remote.endsWith('/'), "Expected package path");
-    transfer(job, remote, &file, true);
+void Ftp::verify(Job &job, QString remote, QString hash) const {
+    class Digest : public QIODevice {
+      public:
+        QCryptographicHash sha{QCryptographicHash::Sha256};
+        qint64 readData(char *, qint64) override { return -1; }
+        qint64 writeData(const char *data, qint64 n) override {
+            sha.addData(QByteArrayView(data, n));
+            return n;
+        }
+    } out;
+    out.open(QIODevice::WriteOnly | QIODevice::Unbuffered);
+    transfer(job, remote, &out);
+    require(out.sha.result().toHex() == hash.toLatin1(), "Contents differ: " + remote);
 }
-void Ftp::removePackage(Job &job, QString remote) const {
+void Ftp::sendPackage(Job &job, QString local, QString remote, QString hash) const {
+    require(valid(remote) && !remote.endsWith('/'), "Invalid upload path");
+    QFile file(local);
+    require(file.open(QIODevice::ReadOnly), "Cannot read " + local);
+    Ftp folder = *this;
+    folder.roots = remote.left(remote.lastIndexOf('/') + 1);
+    const auto temp = folder.roots + "rb-" + QUuid::createUuid().toString(QUuid::Id128) + ".part";
+    auto checkDestination = [&] {
+        job.result.clear();
+        folder.list(job, false);
+        for (const auto &entry : std::as_const(job.result))
+            require(str(entry, "path").compare(remote, Qt::CaseInsensitive) != 0,
+                    "Destination already exists: " + remote);
+        job.result.clear();
+    };
+    try {
+        transfer(job, temp, &file, true);
+        verify(job, temp, hash);
+        checkDestination();
+        transfer(job, "/", nullptr, false, {"RNFR " + temp, "RNTO " + remote});
+    } catch (...) {
+        Job cleanup;
+        try {
+            transfer(cleanup, "/", nullptr, false, {"DELE " + temp});
+        } catch (...) {
+            job.errors << "Check for unfinished upload: " + temp;
+        }
+        throw;
+    }
+}
+void Ftp::removePackage(Job &job, QString remote, QString hash) const {
     require(valid(remote) && !remote.endsWith('/'), "Expected package path");
-    transfer(job, "/", nullptr, false, "DELE " + remote);
+    verify(job, remote, hash);
+    transfer(job, "/", nullptr, false, {"DELE " + remote});
 }
