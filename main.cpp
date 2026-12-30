@@ -266,8 +266,16 @@ class Manager : public QMainWindow {
         }
     }
     void import(QStringList paths, List downloads = {}) {
-        if (paths.empty() && downloads.empty())
+        const auto skipped = downloads.removeIf([](const Object &file) {
+            static const QSet<QString> excluded{"xex", "dll", "dat", "png", "bmp"};
+            return excluded.contains(QFileInfo(str(file, "path")).suffix().toLower());
+        });
+        if (paths.empty() && downloads.empty()) {
+            if (skipped)
+                QMessageBox::information(this, "Import from Xbox",
+                                         "All selected files have excluded extensions. Nothing downloaded.");
             return;
+        }
         if (root.isEmpty())
             choose();
         if (root.isEmpty())
@@ -322,6 +330,8 @@ class Manager : public QMainWindow {
                            .arg(repeated)
                            .arg(job.errors.size())
                            .arg(root);
+        if (skipped)
+            summary.prepend(QString("Skipped %1 files by extension before downloading.\n").arg(skipped));
         if (QMessageBox::question(this, "Review import", summary) != QMessageBox::Yes)
             return;
         Job copy;

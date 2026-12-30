@@ -16,7 +16,9 @@ Use **Xbox → Console profiles** to enter the console address, FTP credentials 
 
 Select files in **Xbox files** or **Unmatched Xbox**, then choose **Import from Xbox**. The app downloads and inspects one file at a time in a temporary folder inside the library. It discards duplicate downloads immediately. Allow space on the library drive for all unique packages awaiting review plus the current download. Approving the import moves verified packages into place. Declining the review discards the staged files.
 
-Progress shows the current file and total, for example **12 of 50**. Local scans count each archive as one input file. Saving counts only new packages, so the total can change after review.
+Both Xbox views skip `.xex`, `.dll`, `.dat`, `.png` and `.bmp` files before downloading, regardless of case. Extensionless packages remain eligible.
+
+Progress shows the current file and total, for example **12 of 50**. Excluded Xbox files do not count toward that total. Local scans count each archive as one input file. Saving counts only new packages, so the total can change after review.
 
 Right-click column headings to choose fields. Instrument columns show raw DTA ranks. **Mark artist** includes every catalogued occurrence for that artist, including alternate versions. Review **Marked for sync** and unmark unwanted entries before previewing.
 
