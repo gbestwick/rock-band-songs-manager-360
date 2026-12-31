@@ -34,6 +34,7 @@ struct Ftp {
     void download(Job &, Object remote, QString target) const;
     void sendPackage(Job &, QString local, QString remote, QString hash) const;
     void removePackage(Job &, QString remote, QString hash) const;
+    void removeUnverified(Job &, const QString &remote, qint64 size) const;
     void verify(Job &, QString remote, QString hash) const;
 
   private:

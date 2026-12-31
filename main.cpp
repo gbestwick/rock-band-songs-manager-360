@@ -487,7 +487,7 @@ class Manager : public QMainWindow {
             auto row = new QTreeWidgetItem(table, {name, QString(), state, path});
             row->setData(1, Qt::DisplayRole, size);
             row->setData(0, Qt::UserRole, i);
-            QString estimate = "Removal blocked until a unique local backup is identified.";
+            QString estimate = "No unique backup identified. Verified removal is unavailable.";
             if (count == 1) {
                 auto candidate = byHash.value(matchId(r));
                 auto tracks = candidate.value("songs").toArray();
@@ -692,7 +692,7 @@ class Manager : public QMainWindow {
         if (dialog.exec())
             saveOmissions(rules);
     }
-    void xboxMenu(QPoint pos, QAction *manage) {
+    void xboxMenu(QPoint pos, QAction *manage, QAction *forceDelete) {
         auto row = table->itemAt(pos);
         if (!row)
             return;
@@ -711,6 +711,8 @@ class Manager : public QMainWindow {
         omit->setEnabled(folder != "/");
         menu.addSeparator();
         menu.addAction(manage);
+        menu.addSeparator();
+        menu.addAction(forceDelete);
         auto choice = menu.exec(table->viewport()->mapToGlobal(pos));
         auto rules = omissions();
         if (choice == ignore) {
@@ -748,17 +750,23 @@ class Manager : public QMainWindow {
                 "Unsupported or changed package header: " + file.fileName());
         return base + "/" + title + "/" + type + "/" + consoleName(p);
     }
-    bool reviewQueue(bool removal, const Ftp &ftp, const List &queue, const QSet<QString> &remaining,
+    enum class Transfer { Upload, Remove, ForceDelete };
+    bool reviewQueue(Transfer mode, const Ftp &ftp, const List &queue, const QSet<QString> &remaining,
                      QStringList skipped) {
+        const bool removal = mode != Transfer::Upload;
+        const bool force = mode == Transfer::ForceDelete;
         QStringList details;
         qint64 total = 0;
         for (const auto &p : queue) {
             total += p["size"].toInteger();
             details << str(p, "path") + "   " + bytes(p["size"].toInteger());
-            if (removal)
+            if (mode == Transfer::Remove)
                 details << "Local backup: " + str(p, "rel");
             auto songs = p["songs"].toArray();
-            details << QString("Songs in package: %1").arg(songs.size());
+            if (force && songs.isEmpty())
+                details << "Unknown contents — no unique local match";
+            else
+                details << (force ? QString("Possible songs (unverified): %1") : QString("Songs in package: %1")).arg(songs.size());
             for (int i = 0; i < songs.size(); ++i) {
                 auto s = songs[i].toObject();
                 auto note =
@@ -796,16 +804,32 @@ class Manager : public QMainWindow {
         QDialogButtonBox buttons(QDialogButtonBox::Cancel);
         auto go = buttons.addButton(removal ? "Delete entire packages from Xbox" : "Start uploads",
                                     QDialogButtonBox::ActionRole);
+        QLineEdit confirmation;
+        if (force) {
+            dlg.setWindowTitle("Force delete Xbox files");
+            label.setText(QString("%1 (%2:%3)   •   %4 files   •   %5\n"
+                                  "Permanent deletion. Backup and content checks are bypassed.\n"
+                                  "These files may be your only copies. Type DELETE to continue.")
+                              .arg(profile, ftp.host).arg(ftp.port).arg(queue.size()).arg(bytes(total)));
+            confirmation.setAccessibleName("Type DELETE to confirm permanent Xbox file deletion");
+            layout.addWidget(&confirmation);
+            go->setText("Permanently delete from Xbox");
+            go->setEnabled(false);
+            connect(&confirmation, &QLineEdit::textChanged, &dlg,
+                    [go](const QString &text) { go->setEnabled(text == "DELETE"); });
+        }
         go->setAutoDefault(false);
         buttons.button(QDialogButtonBox::Cancel)->setDefault(true);
         connect(go, &QPushButton::clicked, &dlg, &QDialog::accept);
         connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
         layout.addWidget(&buttons);
         dlg.resize(860, 560);
-        return dlg.exec() == QDialog::Accepted;
+        return dlg.exec() == QDialog::Accepted && (!force || confirmation.text() == "DELETE");
     }
-    void transferQueue(bool removal) {
-        require(!root.isEmpty(), "Choose a library first.");
+    void transferQueue(Transfer mode) {
+        const bool removal = mode != Transfer::Upload;
+        const bool force = mode == Transfer::ForceDelete;
+        require(force || !root.isEmpty(), "Choose a library first.");
         QHash<QString, qint64> selected;
         if (removal) {
             for (auto r : selectedRemote())
@@ -816,7 +840,8 @@ class Manager : public QMainWindow {
         auto ftp = console(false);
         if (ftp.host.isEmpty())
             return;
-        require(!removal || savedProfile == profile, "Reselect packages on the new console.");
+        require(!removal || (savedProfile == profile && settings.contains(prefix() + "date")),
+                "Console settings changed. Scan again and reselect the files.");
         if (!fetch(ftp))
             return;
         QHash<QString, Object> local;
@@ -835,11 +860,13 @@ class Manager : public QMainWindow {
             if (!base.isEmpty() && !bases.contains(base, Qt::CaseInsensitive))
                 bases << base;
             if (removal && selected.contains(path)) {
-                require(selected.take(path) == r["size"].toInteger() && !id.isEmpty() &&
-                            local.contains(id),
-                        "Cannot identify an unchanged local backup for " + path + ". Import it first.");
+                require(selected.take(path) == r["size"].toInteger(),
+                        "The Xbox file size changed. Review the refreshed inventory: " + path);
+                require(force || (!id.isEmpty() && local.contains(id)),
+                        "No unique backup for " + path + ". Import it first or use Xbox → Force delete selected files.");
                 auto p = local.value(id);
                 p["path"] = path;
+                p["size"] = r.value("size");
                 queue << p;
             } else if (!id.isEmpty()) {
                 present.insert(id);
@@ -881,7 +908,7 @@ class Manager : public QMainWindow {
         }
         const auto rules = omissions();
         Job checks;
-        if (!run("Checking local packages", checks, [&] {
+        if (!force && !run("Checking local packages", checks, [&] {
                 for (int i = 0; i < queue.size(); ++i) {
                     auto &p = queue[i];
                     checks.item(i + 1, queue.size(), str(p, "name"));
@@ -909,17 +936,24 @@ class Manager : public QMainWindow {
                 }
             }))
             return;
-        if (!reviewQueue(removal, ftp, queue, remaining, skipped))
+        if (!reviewQueue(mode, ftp, queue, remaining, skipped))
             return;
         Job job;
         int completed = 0;
-        run(removal ? "Verify and remove" : "Upload and verify", job, [&] {
+        run(force ? "Force delete" : removal ? "Verify and remove" : "Upload and verify", job, [&] {
             for (const auto &p : queue) {
                 job.check();
                 auto path = str(p, "path"), hash = str(p, "hash"),
                      source = QDir(root).filePath(str(p, "rel"));
-                job.item(completed + 1, queue.size(), "Checking local copy — " + path);
                 try {
+                    if (force) {
+                        job.item(completed + 1, queue.size(), "Check path and delete — " + path);
+                        ftp.removeUnverified(job, path, p["size"].toInteger());
+                        job.history << "Force deleted without backup verification: " + path;
+                        ++completed;
+                        continue;
+                    }
+                    job.item(completed + 1, queue.size(), "Checking local copy — " + path);
                     require(hashFile(job, source) == hash, "Backup unavailable or changed: " + source);
                     job.item(completed + 1, queue.size(),
                              (removal ? "Verify before removal — " : "Upload and read back — ") + path);
@@ -1068,7 +1102,9 @@ class Manager : public QMainWindow {
         });
         action(consoleMenu, "Import from Xbox", [&] { import({}, selectedRemote()); });
         action(consoleMenu, "Force download…", [&] { import({}, selectedRemote(), true); }, false);
-        action(consoleMenu, "Remove selected packages…", [&] { transferQueue(true); }, false);
+        action(consoleMenu, "Remove selected packages…", [&] { transferQueue(Transfer::Remove); }, false);
+        auto forceDelete = action(consoleMenu, "Force delete selected files…",
+                                  [&] { transferQueue(Transfer::ForceDelete); }, false);
         action(
             consoleMenu, "Transfer history",
             [&] {
@@ -1080,7 +1116,7 @@ class Manager : public QMainWindow {
         auto artist = action(sync, "Mark artist", [&] { select(true, true); });
         auto clear = action(sync, "Unmark", [&] { select(false, false); });
         action(sync, "Preview sync", [&] { preview(); });
-        action(sync, "Upload marked…", [&] { transferQueue(false); });
+        action(sync, "Upload marked…", [&] { transferQueue(Transfer::Upload); });
         search->setPlaceholderText("Search all columns");
         search->setClearButtonEnabled(true);
         search->setAccessibleName("Search library");
@@ -1114,9 +1150,9 @@ class Manager : public QMainWindow {
         table->setSelectionMode(QAbstractItemView::ExtendedSelection);
         table->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(table, &QTreeWidget::customContextMenuRequested, this,
-                [this, manage, markAction, artist, clear](QPoint pos) {
+                [this, manage, forceDelete, markAction, artist, clear](QPoint pos) {
             if (table->property("mode") == "remote")
-                safe([&] { xboxMenu(pos, manage); });
+                safe([&] { xboxMenu(pos, manage, forceDelete); });
             else if (table->property("mode") == "songs")
                 QMenu::exec({markAction, artist, clear}, table->viewport()->mapToGlobal(pos), nullptr, table);
         });

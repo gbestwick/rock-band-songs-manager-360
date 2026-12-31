@@ -1,4 +1,5 @@
 #include "manager.h"
+#include <algorithm>
 #include <curl/curl.h>
 
 namespace {
@@ -174,7 +175,7 @@ void Ftp::list(Job &job, bool recursive, const QStringList &rules) const {
             if (folder && recursive)
                 queue << dir + name + "/";
             else if (!omitted(rules, dir + name))
-                job.result.append(Object{{"path", dir + name}, {"size", size.toLongLong()}});
+                job.result.append(Object{{"path", dir + name}, {"size", folder ? -1 : size.toLongLong()}});
         }
     }
 }
@@ -247,5 +248,18 @@ void Ftp::sendPackage(Job &job, QString local, QString remote, QString hash) con
 void Ftp::removePackage(Job &job, QString remote, QString hash) const {
     require(validFtpPath(remote) && !remote.endsWith('/'), "Expected package path");
     verify(job, remote, hash);
+    transfer(job, "/", nullptr, false, {"DELE " + remote});
+}
+
+void Ftp::removeUnverified(Job &job, const QString &remote, qint64 size) const {
+    require(validFtpPath(remote) && !remote.endsWith('/') && size >= 0, "Expected an Xbox file");
+    Ftp folder = *this;
+    folder.roots = remote.left(remote.lastIndexOf('/') + 1);
+    job.result.clear();
+    folder.list(job, false);
+    const auto matches = std::count_if(job.result.cbegin(), job.result.cend(), [&](const Object &file) {
+        return str(file, "path") == remote && file["size"].toInteger() == size;
+    });
+    require(matches == 1, "Xbox file missing or changed: " + remote);
     transfer(job, "/", nullptr, false, {"DELE " + remote});
 }

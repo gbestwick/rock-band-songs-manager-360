@@ -40,6 +40,8 @@ Uploads use a temporary filename. The app can create missing destination directo
 
 **Xbox → Remove selected packages** works on explicitly selected Xbox files. Review the console, paths and every song before confirming. A possible last copy means no other matched package outside the selection shows that artist and title. This estimate depends on the scan scope and metadata. The app requires a readable local backup that matches the catalogue hash and reads the Xbox file back to verify that same hash before issuing a deletion. A mismatch stops the queue. Clearing sync marks never deletes anything.
 
+**Xbox → Force delete selected files** is a one-time override for files with damaged or unrecognised contents, missing backups or mismatched hashes. Select the exact files in **Xbox files** or **Unmatched Xbox**, then right-click or use the Xbox menu. Review the console, paths and sizes. Type `DELETE` and click **Permanently delete from Xbox**. This permanently removes whole files without checking for a backup or comparing contents. The app rechecks the path and size immediately before each deletion. A replacement file of the same size cannot be detected this way.
+
 Queues run in order. The dialog shows the file number, byte progress, speed and estimated time for the current transfer when available. Transient listing, download and staged upload failures get up to two retries. Rename and delete commands are never automatically retried. Cancellation leaves completed transfers in place. The app requests a fresh inventory after a write queue ends. **Xbox → Transfer history** shows up to 500 recent entries on this computer.
 
 ## Platforms and tools
