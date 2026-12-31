@@ -131,7 +131,8 @@ std::vector<Member> members(const fs::path& listing, uint64_t& total) {
             auto parsed = std::from_chars(line.data() + 7, end, size);
             if (name.empty() || parsed.ec != std::errc{} || parsed.ptr != end ||
                 size > UINT64_MAX - total) throw std::runtime_error("invalid archive listing");
-            if (size) files.push_back({name, size});
+            // Report empty entries too so cleanup can retain partially imported archives.
+            files.push_back({name, size});
             total += size;
             name.clear();
         } else if (line == "Encrypted = +") {
@@ -143,7 +144,8 @@ std::vector<Member> members(const fs::path& listing, uint64_t& total) {
 }
 }
 
-bool scanArchive(const fs::path& path, const MemberReader& visit) {
+bool scanArchive(const fs::path& path, const MemberReader& visit,
+                 const std::function<void()> &beforeRead) {
     auto ext = path.extension().u8string();
     for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     std::string wrapper;
@@ -152,6 +154,7 @@ bool scanArchive(const fs::path& path, const MemberReader& visit) {
     else if (ext == ".bz2" || ext == ".tbz2") wrapper = "-tbzip2";
     else if (ext != ".rar" && ext != ".zip" && ext != ".7z" && ext != ".tar") return false;
 
+    if (beforeRead) beforeRead();
     Scratch scratch;
     auto input = path;
     if (!wrapper.empty()) {

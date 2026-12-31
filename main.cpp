@@ -372,6 +372,7 @@ class Manager : public QMainWindow {
         QTemporaryDir scratch(QDir(xbox ? root : QDir::tempPath()).filePath(".rbsm360-XXXXXX"));
         require(scratch.isValid(), "Cannot create import directory: " + scratch.errorString());
         Job job;
+        ImportSources sources;
         if (!run(xbox ? "Importing from Xbox" : "Inspecting files", job, [&] {
                 if (xbox && !force) {
                     QHash<QString, QString> locations;
@@ -395,7 +396,7 @@ class Manager : public QMainWindow {
                     }
                     downloads = needed;
                 }
-                scan(job, paths, root, packages, scratch.path(), false, downloads, ftp);
+                scan(job, paths, root, packages, scratch.path(), false, downloads, ftp, xbox ? nullptr : &sources);
             }))
             return;
         qint64 total = 0;
@@ -448,6 +449,14 @@ class Manager : public QMainWindow {
             review.setInformativeText("Sending opens an upload review after saving. Identical packages "
                                       "already in the library are included once.");
         }
+        if (!sources.isEmpty()) {
+            review.setCheckBox(new QCheckBox("Permanently remove source files after verified library import"));
+            review.setDetailedText(sources.keys().join('\n'));
+            review.setInformativeText(review.informativeText() +
+                (send ? "\n\n" : "") +
+                QString("%1 source file(s) eligible, including identical copies. See details for paths. "
+                        "Cleanup happens before any Xbox upload. Mixed archives are kept.").arg(sources.size()));
+        }
         review.exec();
         const bool upload = send && review.clickedButton() == send;
         if (!upload && review.clickedButton() != save)
@@ -460,6 +469,16 @@ class Manager : public QMainWindow {
         if (views->currentRow() != comparisonView)
             views->setCurrentRow(0);
         refresh();
+        if (saved && review.checkBox() && review.checkBox()->isChecked()) {
+            Job cleanup;
+            bool finished = run("Removing import sources", cleanup, [&] {
+                removeSources(cleanup, root, sources, copy.result);
+            });
+            info("Source cleanup", QString("Removed %1 of %2 source files.\n")
+                     .arg(cleanup.history.size()).arg(sources.size()) + cleanup.history.join('\n'));
+            if (!finished)
+                return;
+        }
         if (upload && saved) {
             QSet<QString> hashes;
             for (const auto &p : copy.result)

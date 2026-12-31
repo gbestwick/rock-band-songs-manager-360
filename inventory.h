@@ -22,4 +22,5 @@ std::vector<Song> readPackage(std::ifstream &file, uint64_t start, uint64_t size
                               int track = -1, const AudioVisitor &play = {});
 
 using MemberReader = std::function<void(std::ifstream &, uint64_t, uint64_t, const std::string &)>;
-bool scanArchive(const std::filesystem::path &path, const MemberReader &visit);
+bool scanArchive(const std::filesystem::path &path, const MemberReader &visit,
+                 const std::function<void()> &beforeRead = {});

@@ -35,7 +35,7 @@ Object metadata(const Song &s) {
 }
 } // namespace
 void scan(Job &job, QStringList inputs, QString root, List known, QString scratch, bool rebuild,
-          const List &downloads, const Ftp &ftp) {
+          const List &downloads, const Ftp &ftp, ImportSources *sources) {
     QHash<QString, Object> byHash;
     QHash<QString, int> pending;
     for (auto p : known)
@@ -43,9 +43,12 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
     auto inspect = [&](QString path, QString remote = {}) {
         job.check();
         auto input = fs::u8path(path.toStdString());
+        ImportSource original;
+        int members = 0, identified = 0;
         auto member = [&](std::ifstream &in, uint64_t offset, uint64_t length, std::string memberName) {
             job.check();
             auto origin = remote.isEmpty() ? path : remote;
+            ++members;
             bool archived = !memberName.empty();
             if (archived)
                 origin += "::" + text(memberName);
@@ -93,6 +96,10 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
                     tmp.setAutoRemove(false);
                 }
                 auto hash = hashFile(job, source);
+                ++identified;
+                original.packages.insert(hash);
+                if (!archived)
+                    original.hash = hash;
                 auto old = byHash.value(hash);
                 bool batch = pending.contains(hash);
                 if (batch)
@@ -139,11 +146,18 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
             }
         };
         try {
-            if (!rebuild && remote.isEmpty() && scanArchive(input, member))
-                return;
-            std::ifstream file(input, std::ios::binary);
-            require(bool(file), "Cannot open file");
-            member(file, 0, fs::file_size(input), {});
+            auto errors = job.errors.size();
+            bool local = !rebuild && remote.isEmpty();
+            if (!local || !scanArchive(input, member, [&] {
+                    if (sources) original.hash = hashFile(job, path);
+                })) {
+                std::ifstream file(input, std::ios::binary);
+                require(bool(file), "Cannot open file");
+                member(file, 0, fs::file_size(input), {});
+            }
+            // Keep mixed archives intact, including any files the scanner skipped.
+            if (sources && local && identified && identified == members && errors == job.errors.size())
+                sources->insert(QFileInfo(path).absoluteFilePath(), original);
         } catch (std::exception &e) {
             job.check();
             job.errors << path + " — " + e.what();
@@ -321,6 +335,43 @@ void publish(Job &job, QString root, List pending, QString staging) {
             job.result << p;
         } catch (std::exception &e) {
             job.errors << name + " — " + e.what();
+        }
+    }
+}
+
+void removeSources(Job &job, QString root, const ImportSources &sources, const List &saved) {
+    const auto library = QFileInfo(root).canonicalFilePath();
+    require(!library.isEmpty(), "Library offline — source files kept");
+    QHash<QString, QString> copies;
+    for (const auto &p : saved)
+        copies.insert(str(p, "hash"), QDir(root).filePath(str(p, "rel")));
+    int number = 0;
+    for (auto it = sources.cbegin(); it != sources.cend(); ++it) {
+        job.check();
+        const auto &path = it.key();
+        job.item(++number, sources.size(), "Checking before removal — " + path);
+        try {
+            QFileInfo source(path);
+            auto canonical = source.canonicalFilePath();
+            auto relative = QDir(library).relativeFilePath(canonical);
+            require(source.isFile() && !source.isSymLink() && !canonical.isEmpty() &&
+                        (relative.startsWith("../") || QDir::isAbsolutePath(relative)),
+                    "Source is in the library, missing or linked");
+            for (const auto &hash : it->packages) {
+                auto copy = copies.value(hash);
+                require(!copy.isEmpty() && !QFileInfo(copy).isSymLink() &&
+                            !fs::equivalent(fs::u8path(path.toStdString()), fs::u8path(copy.toStdString())) &&
+                            hashFile(job, copy) == hash, "No separate verified library copy");
+            }
+            require(hashFile(job, path) == it->hash, "Source changed since inspection");
+            job.check();
+            QFile file(path);
+            if (!file.remove())
+                throw std::runtime_error(file.errorString().toStdString());
+            job.history << "Removed import source: " + path;
+        } catch (const std::exception &e) {
+            job.check();
+            job.errors << "Kept " + path + " — " + e.what();
         }
     }
 }

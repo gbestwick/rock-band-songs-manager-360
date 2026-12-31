@@ -3,6 +3,11 @@
 #include <atomic>
 using Object = QJsonObject;
 using List = QList<Object>;
+struct ImportSource {
+    QString hash;
+    QSet<QString> packages;
+};
+using ImportSources = QMap<QString, ImportSource>;
 struct Job {
     std::atomic_bool cancel{false};
     std::atomic<qint64> transferred{0}, length{0}, rate{0};
@@ -44,6 +49,7 @@ struct Ftp {
 };
 QString hashFile(Job &, QString path, QIODevice *copy = nullptr, QString compare = {});
 void scan(Job &, QStringList inputs, QString root, List known, QString scratch, bool rebuild = false,
-          const List &downloads = {}, const Ftp &ftp = {});
+          const List &downloads = {}, const Ftp &ftp = {}, ImportSources *sources = nullptr);
+void removeSources(Job &job, QString root, const ImportSources &sources, const List &saved);
 void publish(Job &, QString root, List pending, QString staging);
 void recoverPackages(Job &, const Ftp &, const List &, const QString &scratch);
