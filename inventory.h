@@ -9,7 +9,8 @@
 
 constexpr unsigned maxDta = 16 * 1024 * 1024;
 struct Song {
-    std::string key, id, name, artist, album, year;
+    std::string key, id, name, artist, album, year, audioPath;
+    bool clearVorbis = false;
     std::map<std::string, std::string> extra;
 };
 

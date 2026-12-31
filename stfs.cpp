@@ -16,6 +16,12 @@ Block big32(const Byte* p) {
     return (Block(p[0]) << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
 }
 
+std::string lower(std::string path) {
+    for (char &c : path)
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return path;
+}
+
 struct Volume {
     std::ifstream& file;
     uint64_t start, length, base;
@@ -67,6 +73,20 @@ struct Volume {
         }
         return text;
     }
+
+    bool clearVorbis(Block block, unsigned size, bool consecutive) {
+        if (size < 64) return false;
+        Byte header[8];
+        read(offset(physical(block)), header, sizeof header);
+        if (big32(header) != 0x0a000000 || header[7]) return false;
+        const auto pos = little24(header + 4);
+        // Only inspect a bounded prefix, never load a full audio track into memory.
+        if (pos < 20 || pos > 65536 || pos + 58 > size) return false;
+        auto data = contents(block, pos + 58, consecutive);
+        return data.compare(pos, 6, "OggS\0\2", 6) == 0 && data[pos + 26] == 1 &&
+               data[pos + 27] == 30 && data.compare(pos + 28, 7, "\1vorbis") == 0 &&
+               data[pos + 39] != 0;
+    }
 };
 }
 
@@ -91,21 +111,50 @@ std::vector<Song> readPackage(std::ifstream& file, uint64_t start, uint64_t size
     if (v.base < page || !count || count > v.total || v.total > span * fan)
         throw std::runtime_error("invalid STFS descriptor");
 
+    struct Entry { Block block; unsigned size; bool consecutive; };
+    std::map<unsigned, std::string> folders{{0xffff, ""}};
+    std::map<std::string, Entry> audio;
+    std::vector<Song> songs;
     std::set<Block> seen;
-    for (unsigned i = 0; i < count; ++i) {
-        if (!seen.insert(table).second) throw std::runtime_error("cyclic STFS directory");
-        Byte entries[page];
-        v.read(v.offset(v.physical(table)), entries, page);
-        for (unsigned j = 0; j < page; j += 64) {
-            auto p = entries + j;
-            Byte flags = p[40];
-            if ((flags & 0x80) || (flags & 63) != 9) continue;
-            std::string name(reinterpret_cast<char*>(p), 9);
-            for (char& c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-            if (name == "songs.dta")
-                return parseDta(v.contents(little24(p + 47), big32(p + 52), flags & 64));
+    try {
+        for (unsigned i = 0; i < count; ++i) {
+            if (!seen.insert(table).second) throw std::runtime_error("cyclic STFS directory");
+            Byte entries[page];
+            v.read(v.offset(v.physical(table)), entries, page);
+            for (unsigned j = 0; j < page; j += 64) {
+                auto p = entries + j;
+                unsigned length = p[40] & 63;
+                if (!length || length > 40) continue;
+                auto name = lower(std::string(reinterpret_cast<char*>(p), length));
+                auto parent = folders.find((p[50] << 8) | p[51]);
+                if (p[40] & 0x80) {
+                    if (parent != folders.end() && parent->second.size() < 1024)
+                        folders[i * 64 + j / 64] = parent->second + name + "/";
+                    continue;
+                }
+                Entry e{little24(p + 47), big32(p + 52), bool(p[40] & 64)};
+                if (name == "songs.dta" && songs.empty())
+                    songs = parseDta(v.contents(e.block, e.size, e.consecutive));
+                if (parent != folders.end() && name.size() > 5 && name.compare(name.size()-5, 5, ".mogg") == 0)
+                    audio[parent->second + name] = e;
+            }
+            if (i + 1 < count) table = v.next(table);
         }
-        if (i + 1 < count) table = v.next(table);
+    } catch (const std::runtime_error &) {
+        if (songs.empty()) throw;
+        // Optional audio inspection must not discard readable metadata.
+        file.clear();
+        return songs;
     }
-    return {};
+    for (auto &song : songs) {
+        auto it = audio.find(lower(song.audioPath) + ".mogg");
+        if (it == audio.end()) continue;
+        const auto &e = it->second;
+        try {
+            song.clearVorbis = v.clearVorbis(e.block, e.size, e.consecutive);
+        } catch (const std::runtime_error &) {
+            file.clear();
+        }
+    }
+    return songs;
 }

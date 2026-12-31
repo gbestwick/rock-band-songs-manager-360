@@ -36,6 +36,11 @@ QString key(Object song) {
     return artist.isEmpty() ? QString()
                             : (artist + "\n" + str(song, "Song").simplified()).toCaseFolded();
 }
+QString previewStatus(const Object &song) {
+    if (!song.contains("clearVorbis"))
+        return "Preview unchecked — refresh index";
+    return song["clearVorbis"].toBool() ? "Unencrypted Vorbis detected" : "Unsupported for Preview";
+}
 QString songName(Object s) { return str(s, "Artist") + " — " + str(s, "Song"); }
 QString signature(QString name, qint64 size) {
     return name.toCaseFolded() + "\n" + QString::number(size);
@@ -517,7 +522,8 @@ class Manager : public QMainWindow {
                 row->setData(10, Qt::DisplayRole, (onXbox ? r : p)["size"].toInteger());
                 row->setData(0, Qt::UserRole, index);
                 row->setData(0, Qt::UserRole + 1, int(group));
-                row->setData(0, Qt::UserRole + 2, description);
+                row->setData(0, Qt::UserRole + 2,
+                             local ? previewStatus(song) + "\n" + description : description);
                 row->setData(0, Qt::UserRole + 3, str(p, "hash"));
                 if (group == Both && !key(song).isEmpty() && !str(song, "Song").isEmpty())
                     xboxSongs[key(song)] << row;
@@ -662,7 +668,7 @@ class Manager : public QMainWindow {
                         same += id;
                     same.removeDuplicates();
                     row->setData(0, Qt::UserRole + 2,
-                                 songName(s) + "\n" + description +
+                                 songName(s) + "\n" + previewStatus(s) + "\n" + description +
                                      (same.size() > 1 ? "\nRelated entries\n" + same.join('\n') : ""));
                 }
             }
@@ -1383,8 +1389,22 @@ class Manager : public QMainWindow {
                 [this, manage, forceDelete, remove, download, markAction, artist, clear](QPoint pos) {
             if (table->property("mode") == "remote" || table->property("mode") == "comparison")
                 safe([&] { xboxMenu(pos, manage, forceDelete, remove, download); });
-            else if (table->property("mode") == "songs")
-                QMenu::exec({markAction, artist, clear}, table->viewport()->mapToGlobal(pos), nullptr, table);
+            else if (table->property("mode") == "songs") {
+                auto row = table->itemAt(pos);
+                if (!row)
+                    return;
+                if (!row->isSelected()) {
+                    table->clearSelection();
+                    table->setCurrentItem(row);
+                }
+                auto songs = packages.at(row->data(0, Qt::UserRole).toInt())["songs"].toArray();
+                auto song = songs.at(row->data(0, Qt::UserRole + 1).toInt()).toObject();
+                QMenu menu;
+                menu.addAction(previewStatus(song))->setEnabled(false);
+                menu.addSeparator();
+                menu.addActions({markAction, artist, clear});
+                menu.exec(table->viewport()->mapToGlobal(pos));
+            }
         });
         table->header()->setSectionsMovable(true);
         table->header()->setContextMenuPolicy(Qt::CustomContextMenu);

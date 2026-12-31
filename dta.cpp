@@ -114,6 +114,8 @@ std::vector<Song> parseDta(std::string text) {
         if (depth == 3 && (field == "rank" || field == "song")) {
             if (nested.empty())
                 nested = atom;
+            else if (field == "song" && nested == "name")
+                song.audioPath = atom;
             else if (field == "rank" || nested == "vocal_parts")
                 song.extra[field + "." + nested] = atom;
         }

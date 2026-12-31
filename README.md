@@ -30,6 +30,10 @@ Right-click column headings to choose fields. Instrument columns show raw DTA ra
 
 Use **Library → Refresh index** to discover packages added by another computer. Refresh adds or updates entries and preserves previously indexed files, so externally deleted files can still appear. Each computer has independent marks, aliases and snapshots. Use one importer at a time per shared folder.
 
+### Audio preview status
+
+New imports and **Library → Refresh index** check each song’s audio header. Song details and the song context menu show **Unsupported for Preview** for encrypted, missing or unrecognized audio. **Unencrypted Vorbis detected** identifies a candidate for future playback. The header check does not decode audio. **Preview sync** still reviews packages for transfer.
+
 ## Xbox comparison
 
 Run **Scan Xbox**, then open **Xbox comparison**. The dropdown filters the last scan by likely or verified matches, Xbox only, library only, mismatches, or duplicate songs on Xbox. Search applies within the filter. Only scanned, included paths count. A missing match can also mean the package was renamed.

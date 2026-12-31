@@ -30,6 +30,7 @@ Object metadata(const Song &s) {
              {"Year", text(s.year)},     {"ID", text(s.id)},     {"Shortname", text(s.key)}};
     for (auto &[key, val] : s.extra)
         o[text(key)] = text(val);
+    o["clearVorbis"] = s.clearVorbis;
     return o;
 }
 } // namespace
