@@ -437,15 +437,40 @@ class Manager : public QMainWindow {
                            .arg(root);
         if (skipped)
             summary.prepend(QString("Skipped %1 likely local matches.\n").arg(skipped));
-        if (QMessageBox::question(this, "Review import", summary) != QMessageBox::Yes)
+        QMessageBox review(QMessageBox::Question, "Review import", summary, QMessageBox::Cancel, this);
+        review.setTextFormat(Qt::PlainText);
+        auto save = review.addButton("Import", QMessageBox::AcceptRole);
+        review.setDefaultButton(save);
+        QPushButton *send = nullptr;
+        if (!xbox && std::any_of(job.result.cbegin(), job.result.cend(),
+                                [](const Object &p) { return str(p, "title") != "Metadata"; })) {
+            send = review.addButton("Import and send to Xbox…", QMessageBox::ActionRole);
+            review.setInformativeText("Sending opens an upload review after saving. Identical packages "
+                                      "already in the library are included once.");
+        }
+        review.exec();
+        const bool upload = send && review.clickedButton() == send;
+        if (!upload && review.clickedButton() != save)
             return;
         Job copy;
-        run("Saving packages", copy,
-            [&] { publish(copy, root, job.result, xbox ? scratch.path() : QString()); });
+        const bool saved = run("Saving packages", copy, [&] {
+            publish(copy, root, job.result, xbox ? scratch.path() : QString());
+        });
         store(localKey(), copy.result);
         if (views->currentRow() != comparisonView)
             views->setCurrentRow(0);
         refresh();
+        if (upload && saved) {
+            QSet<QString> hashes;
+            for (const auto &p : copy.result)
+                if (str(p, "title") != "Metadata")
+                    hashes.insert(str(p, "hash"));
+            // An empty selection would fall back to unrelated sync marks.
+            if (!hashes.isEmpty())
+                transferQueue(Transfer::Upload, hashes);
+            else
+                info("Import", "No packages were saved for Xbox upload.");
+        }
     }
 
     void filter() {
@@ -1138,7 +1163,7 @@ class Manager : public QMainWindow {
                 details << (force ? QString("Possible songs (unverified): %1") : QString("Songs in package: %1")).arg(songs.size());
             for (int i = 0; i < songs.size(); ++i) {
                 auto s = songs[i].toObject();
-                if (repair) {
+                if (repair || p["selectedPackage"].toBool()) {
                     details << "    " + songName(s);
                     continue;
                 }
@@ -1307,6 +1332,7 @@ class Manager : public QMainWindow {
                     continue;
                 }
                 p["base"] = base;
+                p["selectedPackage"] = !uploads.empty();
                 queue << p;
             }
             require(!queue.isEmpty() || !skipped.isEmpty(), "No marked packages in this library.");

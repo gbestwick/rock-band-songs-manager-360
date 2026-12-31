@@ -12,6 +12,8 @@ A desktop application for organising a Rock Band Deluxe song library and compari
 4. Connect to Aurora over FTP and compare filenames and sizes. Download selected unknown packages for identification and import.
 5. Mark songs or artists for sync and preview the complete packages needed to transfer them.
 
+When importing local files, folders, archives or dropped items, choose **Import** to save locally or **Import and send to Xbox…** to save first and review an upload. Only whole packages from this batch are considered. Identical local copies count once, including packages already in your library. Loose metadata and failed imports are excluded. The app rescans the Xbox, skips likely matches and asks you to confirm the upload. Cancelling the upload keeps your local imports. Sync marks are unchanged.
+
 Use **Xbox → Console profiles** to enter the console address, FTP credentials and absolute content folders, one per line. Narrow these to Rock Band folders for faster scans. The username and password both default to `xboxftp`. Custom passwords last for the current session. **Scan Xbox** reads directory listings. A likely match uses filename and byte count only.
 
 Select files in **Xbox files** or **Unmatched Xbox**, then choose **Import from Xbox**. The app downloads and inspects one file at a time in a temporary folder inside the library. It discards duplicate downloads immediately. Allow space on the library drive for all unique packages awaiting review plus the current download. Approving the import moves verified packages into place. Declining the review discards the staged files.
