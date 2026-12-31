@@ -120,6 +120,10 @@ class Manager : public QMainWindow {
         auto area = new QPlainTextEdit(body);
         area->setReadOnly(true);
         layout->addWidget(area);
+        auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok);
+        connect(buttons, &QDialogButtonBox::accepted, &box, &QDialog::accept);
+        layout->addWidget(buttons);
+        buttons->button(QDialogButtonBox::Ok)->setFocus();
         box.resize(720, 430);
         box.exec();
     }
