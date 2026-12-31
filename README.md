@@ -52,6 +52,18 @@ Right-click a likely match and choose **Verify against library (SHA-256)** to re
 
 Select songs and right-click to review the whole package, upload library packages without changing sync marks, import Xbox files, or **Remove selected packages from Xbox**. Selecting several songs from the same Xbox path queues that package once. Normal removal checks the backup again and applies to every song in the package. Force deletion is a separate override.
 
+### Queue Xbox packages for removal
+
+In **Xbox comparison**, **Xbox files** or **Unmatched Xbox**, select Xbox rows and right-click **Add to removal queue**. Each Xbox path is queued once, even if you select several songs in a pack. A trash icon marks queued rows. Nothing is deleted until you process and confirm.
+
+Click **Removal queue** in the status bar or open **Xbox → Removal queue**. The queue is saved locally across restarts for this profile, host, port and username. Hover over a matched package name to see its estimated track list.
+
+- **Unqueue selected** takes entries off the list without changing the Xbox.
+- **Process selected** or **Process all** rescans the Xbox and opens the normal removal review, including the optional verification skip.
+- **Force delete selected** opens the separate typed confirmation for unverified files. It is never selected automatically.
+
+Missing files, changed sizes or a changed previously identified library match stop the batch before review. Recheck those paths and unqueue stale entries. Completed removals leave the queue. Cancelled, failed and unprocessed entries stay queued.
+
 ## Console transfers
 
 ### Recover packages uploaded as ASCII

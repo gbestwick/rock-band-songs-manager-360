@@ -77,6 +77,8 @@ class Manager : public QMainWindow {
     QString profile = settings.value("profile", "Xbox 360").toString();
     QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE");
     List packages, remote;
+    QMap<QString, Object> removals;
+    QPushButton *queueButton = new QPushButton;
     QHash<QString, QSet<QString>> matches;
     QStringList errors;
     QSet<QString> marks;
@@ -223,6 +225,9 @@ class Manager : public QMainWindow {
     void refresh() {
         packages = load(localKey());
         remote = load(prefix());
+        removals.clear();
+        for (const auto &file : load(queueKey()))
+            removals.insert(str(file, "path"), file);
         const auto rules = omissions();
         remote.removeIf([&](const Object &r) {
             return excludedXboxFile(r) || omitted(rules, str(r, "path"));
@@ -727,6 +732,7 @@ class Manager : public QMainWindow {
             h->moveSection(h->visualIndex(column), h->visualIndex(xbox ? 0 : 2) + 1);
         }
         table->setProperty("mode", mode);
+        showQueued();
         filter();
         table->setUpdatesEnabled(true);
     }
@@ -774,6 +780,128 @@ class Manager : public QMainWindow {
         }
         require(!files.empty(), "Select at least one Xbox file.");
         return files;
+    }
+    QString queueKey() const {
+        auto pre = prefix();
+        return "removals/" + pre + QString::fromUtf8(QJsonDocument(QJsonArray{
+            settings.value(pre + "host").toString(), settings.value(pre + "port", 21).toInt(),
+            settings.value(pre + "user").toString()}).toJson(QJsonDocument::Compact));
+    }
+    void showQueued() {
+        queueButton->setText(QString("Removal queue (%1)").arg(removals.size()));
+        auto mode = table->property("mode");
+        if (mode != "comparison" && mode != "remote")
+            return;
+        const auto icon = style()->standardIcon(QStyle::SP_TrashIcon);
+        for (int i = 0; i < table->topLevelItemCount(); ++i) {
+            auto row = table->topLevelItem(i);
+            int index = row->data(0, Qt::UserRole).toInt();
+            bool queued = index >= 0 && removals.contains(str(remote.at(index), "path"));
+            row->setIcon(0, queued ? icon : QIcon());
+            row->setToolTip(0, queued ? "Queued for Xbox removal" : "");
+        }
+    }
+    void saveRemovals(QMap<QString, Object> updated) {
+        store(queueKey(), updated.values(), true);
+        removals = std::move(updated);
+        showQueued();
+    }
+    void changeRemovals(const List &files, bool add) {
+        auto updated = removals;
+        for (const auto &file : files) {
+            auto path = str(file, "path");
+            if (!add)
+                updated.remove(path);
+            else if (!updated.contains(path))
+                updated.insert(path, Object{{"path", path}, {"size", file["size"]},
+                                            {"backup", matchId(file)}});
+        }
+        saveRemovals(updated);
+    }
+    void removalQueue() {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Removal queue — " + profile);
+        QVBoxLayout layout(&dialog);
+        QLabel help("Each entry is a whole Xbox package. Processing rescans the Xbox and opens a review "
+                    "before deletion. Taking entries off this list leaves the Xbox unchanged.");
+        help.setWordWrap(true);
+        layout.addWidget(&help);
+        QTreeWidget list;
+        list.setRootIsDecorated(false);
+        list.setAlternatingRowColors(true);
+        list.setSelectionMode(QAbstractItemView::ExtendedSelection);
+        list.setHeaderLabels({"Package", "Estimated songs", "Size", "Last scan", "Xbox path"});
+        list.header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        QHash<QString, qint64> sizes;
+        for (const auto &file : remote)
+            sizes.insert(str(file, "path"), file["size"].toInteger());
+        QHash<QString, QJsonArray> tracks;
+        for (const auto &p : packages)
+            tracks.insert(str(p, "hash"), p["songs"].toArray());
+        for (const auto &file : std::as_const(removals)) {
+            auto path = str(file, "path"), id = matchId(file);
+            auto size = file["size"].toInteger();
+            auto songs = tracks.value(id);
+            QString state = !sizes.contains(path) ? "Not listed"
+                            : sizes.value(path) != size ? "Size changed"
+                            : id.isEmpty() ? "No unique match"
+                            : !str(file, "backup").isEmpty() && str(file, "backup") != id
+                                ? "Match changed" : "Likely match";
+            auto row = new QTreeWidgetItem(&list, {path.section('/', -1), "", bytes(size), state, path});
+            QStringList names;
+            for (auto song : songs)
+                names << songName(song.toObject());
+            if (!names.empty()) {
+                row->setData(1, Qt::DisplayRole, names.size());
+                row->setToolTip(0, names.join('\n'));
+            }
+        }
+        list.setSortingEnabled(true);
+        list.sortByColumn(0, Qt::AscendingOrder);
+        layout.addWidget(&list);
+        QDialogButtonBox buttons(QDialogButtonBox::Close);
+        auto drop = buttons.addButton("Unqueue selected", QDialogButtonBox::ActionRole);
+        auto some = buttons.addButton("Process selected…", QDialogButtonBox::ActionRole);
+        auto all = buttons.addButton("Process all…", QDialogButtonBox::ActionRole);
+        auto force = buttons.addButton("Force delete selected…", QDialogButtonBox::DestructiveRole);
+        auto update = [&] {
+            bool selected = !list.selectedItems().empty();
+            for (auto b : {drop, some, force})
+                b->setEnabled(selected);
+            all->setEnabled(list.topLevelItemCount() > 0);
+        };
+        connect(&list, &QTreeWidget::itemSelectionChanged, &dialog, update);
+        connect(drop, &QPushButton::clicked, &dialog, [&] {
+            safe([&] {
+                auto updated = removals;
+                auto rows = list.selectedItems();
+                for (auto row : rows)
+                    updated.remove(row->text(4));
+                saveRemovals(updated);
+                qDeleteAll(rows);
+                update();
+            });
+        });
+        List batch;
+        auto mode = Transfer::Remove;
+        for (auto b : {some, all, force})
+            connect(b, &QPushButton::clicked, &dialog, [&, b] {
+                for (int i = 0; i < list.topLevelItemCount(); ++i) {
+                    auto row = list.topLevelItem(i);
+                    if (b == all || row->isSelected())
+                        batch << removals.value(row->text(4));
+                }
+                if (b == force)
+                    mode = Transfer::ForceDelete;
+                dialog.accept();
+            });
+        connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        buttons.button(QDialogButtonBox::Close)->setDefault(true);
+        layout.addWidget(&buttons);
+        update();
+        dialog.resize(1000, 480);
+        if (dialog.exec() == QDialog::Accepted && !batch.isEmpty())
+            transferQueue(mode, {}, batch);
     }
     void saveOmissions(const QStringList &rules) {
         settings.setValue(prefix() + "omissions", rules);
@@ -909,6 +1037,13 @@ class Manager : public QMainWindow {
         const auto folder = path.left(path.lastIndexOf('/') + 1);
         if (table->property("mode") == "remote")
             menu.addAction(remove);
+        menu.addSeparator();
+        bool queued = std::all_of(files.cbegin(), files.cend(), [&](const Object &file) {
+            return removals.contains(str(file, "path"));
+        });
+        auto toggle = menu.addAction(queued ? "Unqueue selected packages" : "Add to removal queue");
+        auto review = menu.addAction(QString("Removal queue (%1)…").arg(removals.size()));
+        menu.addSeparator();
         auto repair = menu.addAction("Try ASCII recovery…");
         menu.addSeparator();
         auto ignore = menu.addAction(files.size() == 1 ? "Mark as not a song"
@@ -920,6 +1055,10 @@ class Manager : public QMainWindow {
         menu.addSeparator();
         menu.addAction(forceDelete);
         auto choice = menu.exec(table->viewport()->mapToGlobal(pos));
+        if (choice == toggle)
+            return changeRemovals(files, !queued);
+        if (choice == review)
+            return removalQueue();
         if (choice == repair) {
             recover(files);
             return;
@@ -1085,14 +1224,16 @@ class Manager : public QMainWindow {
         skipVerification = mode == Transfer::Remove && skip.isChecked();
         return true;
     }
-    void transferQueue(Transfer mode, QSet<QString> uploads = {}) {
+    void transferQueue(Transfer mode, QSet<QString> uploads = {}, List batch = {}) {
         const bool removal = mode != Transfer::Upload;
         const bool force = mode == Transfer::ForceDelete;
         require(force || !root.isEmpty(), "Choose a library first.");
-        QHash<QString, qint64> selected;
+        QHash<QString, Object> selected;
         if (removal) {
-            for (auto r : selectedRemote())
-                selected[str(r, "path")] = r["size"].toInteger();
+            if (batch.isEmpty())
+                batch = selectedRemote();
+            for (const auto &r : batch)
+                selected[str(r, "path")] = r;
         } else
             require(!uploads.empty() || !marks.empty(), "Mark songs or artists before uploading.");
         auto savedProfile = profile;
@@ -1119,7 +1260,11 @@ class Manager : public QMainWindow {
             if (!base.isEmpty() && !bases.contains(base, Qt::CaseInsensitive))
                 bases << base;
             if (removal && selected.contains(path)) {
-                require(selected.take(path) == r["size"].toInteger(),
+                auto expected = selected.take(path);
+                auto backup = str(expected, "backup");
+                require(backup.isEmpty() || backup == id,
+                        "Library match changed. Unqueue and review this package again: " + path);
+                require(expected["size"].toInteger() == r["size"].toInteger(),
                         "The Xbox file size changed. Review the refreshed inventory: " + path);
                 require(force || (!id.isEmpty() && local.contains(id)),
                         "No unique backup for " + path + ". Import it first or use Xbox → Force delete selected files.");
@@ -1137,7 +1282,7 @@ class Manager : public QMainWindow {
                     }
             }
         }
-        require(selected.empty(), "The Xbox listing changed. Review the refreshed inventory.");
+        require(selected.empty(), "Missing from the refreshed Xbox listing: " + selected.keys().join(", "));
         if (!removal) {
             for (auto dir : ftp.roots.split('\n')) {
                 auto base = content.match(dir.trimmed()).captured(1);
@@ -1250,6 +1395,8 @@ class Manager : public QMainWindow {
                 }
             }
         });
+        if (removal && completed && !removals.isEmpty())
+            changeRemovals(queue.mid(0, completed), false);
         auto result = QString("%1 of %2 packages completed.").arg(completed).arg(queue.size());
         if (!fetch(ftp)) {
             settings.setValue(prefix() + "date", "Refresh required");
@@ -1385,6 +1532,8 @@ class Manager : public QMainWindow {
         action(consoleMenu, "Force download…", [&] { import({}, selectedRemote(), true); }, false);
         auto remove = action(consoleMenu, "Remove selected packages from Xbox…",
                              [&] { transferQueue(Transfer::Remove); }, false);
+        action(consoleMenu, "Add to removal queue", [&] { changeRemovals(selectedRemote(), true); }, false);
+        action(consoleMenu, "Removal queue…", [&] { removalQueue(); }, false);
         auto forceDelete = action(consoleMenu, "Force delete selected files…",
                                   [&] { transferQueue(Transfer::ForceDelete); }, false);
         action(
@@ -1487,6 +1636,8 @@ class Manager : public QMainWindow {
         });
         connect(views, &QListWidget::currentRowChanged, this, [&] { render(); });
         statusBar()->addWidget(status, 1);
+        statusBar()->addPermanentWidget(queueButton);
+        connect(queueButton, &QPushButton::clicked, this, [this] { safe([&] { removalQueue(); }); });
         refresh();
         if (root.isEmpty())
             QTimer::singleShot(0, this, [&] { safe([&] { choose(); }); });
