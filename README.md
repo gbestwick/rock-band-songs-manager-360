@@ -30,9 +30,17 @@ Right-click column headings to choose fields. Instrument columns show raw DTA ra
 
 Use **Library → Refresh index** to discover packages added by another computer. Refresh adds or updates entries and preserves previously indexed files, so externally deleted files can still appear. Each computer has independent marks, aliases and snapshots. Use one importer at a time per shared folder.
 
-### Audio preview status
+## Song player
 
-New imports and **Library → Refresh index** check each song’s audio header. Song details and the song context menu show **Unsupported for Preview** for encrypted, missing or unrecognized audio. **Unencrypted Vorbis detected** identifies a candidate for future playback. The header check does not decode audio. **Preview sync** still reviews packages for transfer.
+Select a library song in **All songs**, another song list, or **Xbox comparison**. Press **Space** with the table focused, double-click the row, or click **Play**. The right-click menu also offers playback. Selecting a different row stops the current song.
+
+- The player uses the package’s preview start and end times. When timing is missing or invalid it plays up to 30 seconds.
+- Use **Full song** for the entire track. Drag the position slider to seek. Volume is saved locally.
+- **Auto-preview** starts a preview after the selection settles for 450 ms. It starts off each session and cannot be combined with full-song playback.
+
+The player reads unencrypted Vorbis directly from the library package, even when the selected row is an Xbox match. It mixes channels into stereo using the package’s pan and volume settings. It never downloads from the Xbox for playback. Import Xbox-only packages first.
+
+**Unsupported for Preview** indicates protected, missing or unsupported audio. Older library entries are checked when played. **Library → Refresh index** updates the stored header checks. **Preview sync** remains a separate transfer review.
 
 ## Xbox comparison
 
@@ -72,7 +80,7 @@ Queues run in order. The dialog shows the file number, byte progress, speed and 
 
 Linux and Windows are the primary desktop targets. macOS builds will be experimental until someone can exercise the application on a Mac.
 
-Build with CMake 3.22+, a C++17 compiler, Qt 6.5+ (Widgets, Concurrent, SQL and its SQLite plugin) and libcurl with FTP enabled. Archive imports require 7-Zip on PATH or in its standard Windows installation folder. RAR support requires a RAR-capable build. Allow local temporary space for the expanded archive and staged packages. Cancellation during 7-Zip extraction takes effect when that process returns.
+Build with CMake 3.22+, a C++17 compiler, Qt 6.5+ (Widgets, Concurrent, SQL and its SQLite plugin) libcurl with FTP enabled, libvorbisfile and OpenAL. On Ubuntu install `libvorbis-dev libopenal-dev` for audio. On Windows use the vcpkg ports `libvorbis` and `openal-soft`. Archive imports require 7-Zip on PATH or in its standard Windows installation folder. RAR support requires a RAR-capable build. Allow local temporary space for the expanded archive and staged packages. Cancellation during 7-Zip extraction takes effect when that process returns.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -81,6 +89,8 @@ cmake --install build --config Release --prefix "$HOME/.local"
 ```
 
 On Linux, start `~/.local/bin/rbsm360`. On Windows use a local installation prefix and run `bin/rbsm360.exe`. Set `-DDEPLOY=ON` at configure time to bundle Qt through its deployment tools.
+
+To run the optional Linux playback test, configure with `-DPLAYER_TEST=ON`, build, then run `python3 tests/player.py build/player-test`. It uses FFmpeg to generate a test tone and runs with OpenAL Soft’s silent output.
 
 The package and archive readers and extended DTA parser derive from [Rock Band DTA Inventory](https://github.com/gbestwick/rockband-dta-inventory/tree/f7051d17b6e3a5ae95e61c845f4e1819f795d8ee).
 

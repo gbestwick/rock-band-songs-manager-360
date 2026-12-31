@@ -119,7 +119,12 @@ std::vector<Song> parseDta(std::string text) {
             else if (field == "rank" || nested == "vocal_parts")
                 song.extra[field + "." + nested] = atom;
         }
+        if (field == "song" && (depth == 3 || depth == 4) && atom != nested) {
+            if (nested == "pans" && song.pans.size() < 256) song.pans.push_back(atom);
+            if (nested == "vols" && song.vols.size() < 256) song.vols.push_back(atom);
+        }
         if (depth == 2) {
+            if (field == "preview" && atoms && atoms <= 2) song.preview.push_back(atom);
             if (atoms == 0)
                 field = atom;
             if (atoms == 1)

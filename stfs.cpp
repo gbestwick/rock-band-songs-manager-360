@@ -27,6 +27,8 @@ struct Volume {
     uint64_t start, length, base;
     unsigned copies, active;
     Block total;
+    Block cachedTable = ~Block(0);
+    Byte allocation[page];
 
     void read(uint64_t offset, void* out, size_t size) {
         if (offset > length || size > length - offset)
@@ -49,9 +51,11 @@ struct Volume {
     Block next(Block n) {
         unsigned bank = copies == 1 ? 0 : active;
         auto entry = [&](Block table, unsigned index) {
-            Byte data[4];
-            read(offset(table + bank) + index * 24 + 20, data, 4);
-            return big32(data);
+            if (cachedTable != table + bank) {
+                read(offset(table + bank), allocation, page);
+                cachedTable = table + bank;
+            }
+            return big32(allocation + index * 24 + 20);
         };
         if (copies == 2 && total > fan) {
             const Block level2 = span + (fan + 1) * copies;
@@ -74,24 +78,24 @@ struct Volume {
         return text;
     }
 
-    bool clearVorbis(Block block, unsigned size, bool consecutive) {
-        if (size < 64) return false;
+    unsigned vorbisOffset(Block block, unsigned size, bool consecutive) {
+        if (size < 64) return 0;
         Byte header[8];
         read(offset(physical(block)), header, sizeof header);
-        if (big32(header) != 0x0a000000 || header[7]) return false;
+        if (big32(header) != 0x0a000000 || header[7]) return 0;
         const auto pos = little24(header + 4);
         // Only inspect a bounded prefix, never load a full audio track into memory.
-        if (pos < 20 || pos > 65536 || pos + 58 > size) return false;
+        if (pos < 20 || pos > 65536 || pos + 58 > size) return 0;
         auto data = contents(block, pos + 58, consecutive);
         return data.compare(pos, 6, "OggS\0\2", 6) == 0 && data[pos + 26] == 1 &&
                data[pos + 27] == 30 && data.compare(pos + 28, 7, "\1vorbis") == 0 &&
-               data[pos + 39] != 0;
+               data[pos + 39] != 0 ? pos : 0;
     }
 };
 }
 
 std::vector<Song> readPackage(std::ifstream& file, uint64_t start, uint64_t size,
-                              std::string& titleId) {
+                              std::string& titleId, int track, const AudioVisitor &play) {
     Byte header[0x3ad];
     Volume v{file, start, size, 0, 0, 0, 0};
     v.read(0, header, sizeof header);
@@ -146,15 +150,48 @@ std::vector<Song> readPackage(std::ifstream& file, uint64_t start, uint64_t size
         file.clear();
         return songs;
     }
-    for (auto &song : songs) {
+    for (int i = 0; i < int(songs.size()); ++i) {
+        if (play && i != track) continue;
+        auto &song = songs[i];
         auto it = audio.find(lower(song.audioPath) + ".mogg");
         if (it == audio.end()) continue;
         const auto &e = it->second;
+        unsigned skip = 0;
         try {
-            song.clearVorbis = v.clearVorbis(e.block, e.size, e.consecutive);
+            skip = v.vorbisOffset(e.block, e.size, e.consecutive);
         } catch (const std::runtime_error &) {
             file.clear();
         }
+        song.clearVorbis = skip != 0;
+        if (!play || !skip) continue;
+
+        // Vorbis seeks to the end for duration. Remember fragmented blocks for later seeks.
+        std::vector<Block> chain{e.block};
+        std::set<Block> visited{e.block};
+        auto physical = [&](unsigned index) {
+            if (e.consecutive) return v.physical(e.block + index);
+            while (index >= chain.size()) {
+                auto next = v.next(chain.back());
+                if (!visited.insert(next).second) throw std::runtime_error("cyclic audio file");
+                chain.push_back(next);
+            }
+            return v.physical(chain[index]);
+        };
+        play(song, e.size - skip, [&](unsigned pos, char *out, unsigned length) {
+            if (pos > e.size - skip || length > e.size - skip - pos)
+                throw std::runtime_error("Audio read outside package");
+            pos += skip;
+            while (length) {
+                auto block = physical(pos / page);
+                unsigned count = std::min(length, page - pos % page);
+                while (count < length && physical((pos + count) / page) == block + (pos % page + count) / page)
+                    count += std::min(page, length - count);
+                v.read(v.offset(block) + pos % page, out, count);
+                out += count;
+                pos += count;
+                length -= count;
+            }
+        });
     }
     return songs;
 }

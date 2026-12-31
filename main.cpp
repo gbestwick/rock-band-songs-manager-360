@@ -1,4 +1,5 @@
 #include "manager.h"
+#include "player.h"
 #include <QtConcurrent>
 #include <QtSql>
 #include <QtWidgets>
@@ -38,7 +39,7 @@ QString key(Object song) {
 }
 QString previewStatus(const Object &song) {
     if (!song.contains("clearVorbis"))
-        return "Preview unchecked — refresh index";
+        return "Audio checked on playback";
     return song["clearVorbis"].toBool() ? "Unencrypted Vorbis detected" : "Unsupported for Preview";
 }
 QString songName(Object s) { return str(s, "Artist") + " — " + str(s, "Song"); }
@@ -89,6 +90,26 @@ class Manager : public QMainWindow {
     QPlainTextEdit *details = new QPlainTextEdit;
     QLabel *status = new QLabel;
     QTimer filterTimer;
+    Player *player = new Player(settings);
+    void selectTrack(QTreeWidgetItem *row) {
+        if (!row || !row->data(0, Qt::UserRole + 4).isValid()) {
+            player->select({}, -1, {}, "Select a library song");
+            return;
+        }
+        auto song = row->data(0, Qt::UserRole + 4).toJsonObject();
+        auto rel = row->data(0, Qt::UserRole + 5).toString();
+        bool supported = !rel.isEmpty() && song["clearVorbis"].toBool(true);
+        player->select(supported ? QDir(root).filePath(rel) : QString(),
+                       row->data(0, Qt::UserRole + 6).toInt(), song,
+                       supported ? songName(song) : previewStatus(song));
+    }
+    void bindTrack(QTreeWidgetItem *row, const Object &p, const Object &song, int index) {
+        auto metadata = song;
+        if (str(p, "title") == "Metadata") metadata["clearVorbis"] = false;
+        row->setData(0, Qt::UserRole + 4, metadata);
+        row->setData(0, Qt::UserRole + 5, p["rel"].toString());
+        row->setData(0, Qt::UserRole + 6, index);
+    }
     QString prefix() const { return "console/" + profile + "/"; }
     QStringList omissions() const { return settings.value(prefix() + "omissions").toStringList(); }
     QString localKey() const { return "library:" + root; }
@@ -525,6 +546,7 @@ class Manager : public QMainWindow {
                 row->setData(0, Qt::UserRole + 2,
                              local ? previewStatus(song) + "\n" + description : description);
                 row->setData(0, Qt::UserRole + 3, str(p, "hash"));
+                if (local && !song.isEmpty()) bindTrack(row, p, song, j);
                 if (group == Both && !key(song).isEmpty() && !str(song, "Song").isEmpty())
                     xboxSongs[key(song)] << row;
                 if (group == Mismatch)
@@ -664,6 +686,7 @@ class Manager : public QMainWindow {
                     row->setData(header.size() - 1, Qt::DisplayRole, songs.size());
                     row->setData(0, Qt::UserRole, i);
                     row->setData(0, Qt::UserRole + 1, j);
+                    bindTrack(row, p, s, j);
                     if (conflict)
                         same += id;
                     same.removeDuplicates();
@@ -842,6 +865,8 @@ class Manager : public QMainWindow {
         }
         QMenu menu;
         if (table->property("mode") == "comparison") {
+            table->setCurrentItem(row, 0, QItemSelectionModel::NoUpdate);
+            if (row->data(0, Qt::UserRole + 4).isValid()) player->addActionTo(menu);
             QSet<QString> hashes;
             bool allXbox = true, allLocal = true, allPaired = true;
             for (auto item : table->selectedItems()) {
@@ -1375,6 +1400,13 @@ class Manager : public QMainWindow {
         connect(comparisonFilter, &QComboBox::currentIndexChanged, this, [this] { filter(); });
         layout->addWidget(comparisonFilter);
         layout->addWidget(table);
+        layout->addWidget(player);
+        auto space = new QShortcut(QKeySequence(Qt::Key_Space), table);
+        space->setContext(Qt::WidgetShortcut);
+        connect(space, &QShortcut::activated, player, &Player::toggle);
+        connect(table, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *row) {
+            if (row->data(0, Qt::UserRole + 4).isValid()) player->toggle();
+        });
         right->addWidget(listing);
         right->addWidget(details);
         details->setReadOnly(true);
@@ -1397,10 +1429,9 @@ class Manager : public QMainWindow {
                     table->clearSelection();
                     table->setCurrentItem(row);
                 }
-                auto songs = packages.at(row->data(0, Qt::UserRole).toInt())["songs"].toArray();
-                auto song = songs.at(row->data(0, Qt::UserRole + 1).toInt()).toObject();
+                table->setCurrentItem(row, 0, QItemSelectionModel::NoUpdate);
                 QMenu menu;
-                menu.addAction(previewStatus(song))->setEnabled(false);
+                player->addActionTo(menu);
                 menu.addSeparator();
                 menu.addActions({markAction, artist, clear});
                 menu.exec(table->viewport()->mapToGlobal(pos));
@@ -1420,6 +1451,7 @@ class Manager : public QMainWindow {
             menu.exec(table->header()->mapToGlobal(pos));
         });
         connect(table, &QTreeWidget::currentItemChanged, this, [&](QTreeWidgetItem *row) {
+            selectTrack(row);
             details->setPlainText(row ? row->data(0, Qt::UserRole + 2).toString() : QString());
         });
         connect(views, &QListWidget::currentRowChanged, this, [&] { render(); });
