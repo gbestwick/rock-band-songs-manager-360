@@ -187,6 +187,85 @@ void scan(Job &job, QStringList inputs, QString root, List known, QString scratc
         inspect(files.at(i));
     }
 }
+namespace {
+// Undo only the observed CRLF -> CRCRLF expansion. Carry partial sequences between reads.
+QString recoverBytes(Job &job, const QString &binary, const QString &target, QString &expected) {
+    QFile input(binary), output(target);
+    require(input.open(QIODevice::ReadOnly) && output.open(QIODevice::WriteOnly | QIODevice::NewOnly),
+            "Cannot open recovery files");
+    QCryptographicHash original(QCryptographicHash::Sha256);
+    QCryptographicHash recovered(QCryptographicHash::Sha256);
+    QByteArray carry;
+    while (!input.atEnd()) {
+        job.check();
+        auto block = input.read(1024 * 1024);
+        require(!block.isEmpty(), "Cannot read binary package");
+        original.addData(block);
+        block.prepend(carry);
+        carry.clear();
+        if (!input.atEnd()) {
+            const int keep = block.endsWith("\r\r") ? 2 : block.endsWith('\r') ? 1 : 0;
+            carry = block.right(keep);
+            block.chop(keep);
+        }
+        auto fixed = block;
+        fixed.replace("\r\r\n", "\r\n");
+        require(QByteArray(fixed).replace("\r\n", "\r\r\n") == block,
+                "Does not match the known ASCII conversion");
+        require(output.write(fixed) == fixed.size(), "Cannot stage recovery");
+        recovered.addData(fixed);
+    }
+    require(output.flush() && output.size() < input.size() && output.size() % 4096 == 0,
+            "No complete block-aligned package recovered");
+    expected = recovered.result().toHex();
+    return original.result().toHex();
+}
+} // namespace
+
+void recoverPackages(Job &job, const Ftp &ftp, const List &files, const QString &scratch) {
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        job.check();
+        const auto &file = files.at(i);
+        const auto path = str(file, "path");
+        const auto target = QDir(scratch).filePath(QString::number(i));
+        try {
+            QTemporaryDir work(scratch + "/transfer-XXXXXX");
+            require(work.isValid(), "Cannot create recovery directory");
+            const auto binary = work.filePath("binary"), fixed = work.filePath("fixed");
+            job.item(i + 1, files.size(), "ASCII download — " + path);
+            ftp.download(job, file, target, true);
+            job.item(i + 1, files.size(), "Binary comparison — " + path);
+            ftp.download(job, file, binary);
+            QString expected;
+            const auto original = recoverBytes(job, binary, fixed, expected);
+            const bool asciiMatch = hashFile(job, target) == expected;
+            if (!asciiMatch)
+                require(QFile::remove(target) && QFile::rename(fixed, target),
+                        "Cannot stage the recovered binary copy");
+            const auto before = job.result.size();
+            const auto errors = job.errors.size();
+            scan(job, {target}, {}, {}, scratch);
+            if (job.result.size() == before) {
+                auto reason = job.errors.size() > errors ? job.errors.takeLast() : QString("No songs found");
+                throw std::runtime_error(reason.toStdString());
+            }
+            auto &p = job.result.last();
+            if (str(p, "hash") != expected) {
+                job.result.removeLast();
+                throw std::runtime_error("Staged recovery changed during inspection");
+            }
+            p["path"] = path;
+            p["original"] = original;
+            p["asciiMatch"] = asciiMatch;
+            job.history << "Recovered for review: " + path;
+        } catch (const std::exception &e) {
+            job.check();
+            QFile::remove(target);
+            job.errors << path + " — " + e.what();
+        }
+    }
+}
+
 void publish(Job &job, QString root, List pending, QString staging) {
     QDir base(root);
     const auto total = std::count_if(pending.cbegin(), pending.cend(),

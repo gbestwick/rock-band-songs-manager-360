@@ -32,6 +32,16 @@ Use **Library → Refresh index** to discover packages added by another computer
 
 ## Console transfers
 
+### Recover packages uploaded as ASCII
+
+In **Xbox files** or **Unmatched Xbox**, select one or more files, right-click and choose **Try ASCII recovery**. This downloads each file in ASCII and binary mode to temporary storage under the library. Allow space for both downloads and the recovered copy, plus any previous files awaiting review.
+
+The app checks for the specific damage where each CRLF became CRCRLF. It reverses that change and requires the conversion to reproduce the binary download exactly when reapplied. If the ASCII download matches that recovery, it scans the ASCII download. If the FTP client converted other bytes too, it scans the narrowly repaired binary copy instead. The result must be block-aligned and contain readable song metadata. This check cannot establish playability.
+
+Review the file paths, recovery methods and songs. **Cancel** discards the staged files. **Replace on Xbox in binary mode** uploads the approved recoveries to temporary names, verifies them and checks that each original is unchanged. The original is renamed to a temporary backup until the final file passes read-back verification. Cancellation during a rename waits for the current swap to finish. If the connection fails, check **Xbox → Transfer history** for backup paths. After the scan refreshes, use **Import from Xbox** to keep a local copy.
+
+### Import, upload and removal
+
 **Import from Xbox** skips a unique filename or alias and size match if the local file is readable and still has the expected size. Use **Xbox → Force download** to inspect those files anyway. The usual byte comparison still applies before the library discards a duplicate.
 
 **Sync → Upload marked** rescans the console and lets you choose storage. The queue skips likely matches on scanned drives. The app reads the Title ID and content type from each [STFS header](https://free60.org/System-Software/Formats/STFS/) to select the game folder and `00000001` or `00000002` under the drive's `Content/0000000000000000` folder. The destination must be covered by your scan settings. The review lists every destination, the total space required and all included songs. Check available console space before starting.

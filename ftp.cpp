@@ -35,7 +35,7 @@ bool validFtpPath(const QString &path) {
            !path.contains(QRegularExpression(R"([\x00-\x1f\\])")) && !path.split('/').contains("..");
 }
 
-void Ftp::transfer(Job &job, QString path, QIODevice *dev, bool sending, QStringList commands) const {
+void Ftp::transfer(Job &job, QString path, QIODevice *dev, bool sending, QStringList commands, bool ascii) const {
     job.check();
     require(validFtpPath(path) && !host.isEmpty(), "Invalid FTP host or path");
     QUrl url;
@@ -53,6 +53,7 @@ void Ftp::transfer(Job &job, QString path, QIODevice *dev, bool sending, QString
     curl_easy_setopt(c, CURLOPT_USERNAME, user.toUtf8().constData());
     curl_easy_setopt(c, CURLOPT_PASSWORD, password.toUtf8().constData());
     curl_easy_setopt(c, CURLOPT_PROXY, "");
+    curl_easy_setopt(c, CURLOPT_TRANSFERTEXT, ascii && !sending ? 1L : 0L);
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 12L);
     curl_easy_setopt(c, CURLOPT_FTP_RESPONSE_TIMEOUT, 30L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
@@ -179,7 +180,7 @@ void Ftp::list(Job &job, bool recursive, const QStringList &rules) const {
         }
     }
 }
-void Ftp::download(Job &job, Object remote, QString target) const {
+void Ftp::download(Job &job, Object remote, QString target, bool ascii) const {
     const auto expected = remote["size"].toInteger();
     const auto path = str(remote, "path");
     const QStorageInfo storage(QFileInfo(target).absolutePath());
@@ -191,7 +192,7 @@ void Ftp::download(Job &job, Object remote, QString target) const {
     if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
         throw std::runtime_error((target + " — " + file.errorString()).toStdString());
     try {
-        transfer(job, path, &file);
+        transfer(job, path, &file, false, {}, ascii);
     } catch (const std::exception &) {
         if (file.error() != QFileDevice::NoError)
             throw std::runtime_error((target + " — " + file.errorString()).toStdString());
@@ -199,7 +200,7 @@ void Ftp::download(Job &job, Object remote, QString target) const {
     }
     if (!file.flush())
         throw std::runtime_error((target + " — " + file.errorString()).toStdString());
-    require(file.size() == expected, "Incomplete download: " + path);
+    require(ascii || file.size() == expected, "Incomplete download: " + path);
 }
 void Ftp::verify(Job &job, QString remote, QString hash) const {
     class Digest : public QIODevice {
@@ -215,27 +216,71 @@ void Ftp::verify(Job &job, QString remote, QString hash) const {
     transfer(job, remote, &out);
     require(out.sha.result().toHex() == hash.toLatin1(), "Contents differ: " + remote);
 }
-void Ftp::sendPackage(Job &job, QString local, QString remote, QString hash) const {
+void Ftp::sendPackage(Job &job, QString local, QString remote, QString hash, QString replaceHash) const {
     require(validFtpPath(remote) && !remote.endsWith('/'), "Invalid upload path");
     QFile file(local);
     require(file.open(QIODevice::ReadOnly), "Cannot read " + local);
     Ftp folder = *this;
     folder.roots = remote.left(remote.lastIndexOf('/') + 1);
     const auto temp = folder.roots + "rb-" + QUuid::createUuid().toString(QUuid::Id128) + ".part";
-    auto checkDestination = [&] {
-        job.result.clear();
-        folder.list(job, false);
-        for (const auto &entry : std::as_const(job.result))
-            require(str(entry, "path").compare(remote, Qt::CaseInsensitive) != 0,
-                    "Destination already exists: " + remote);
-        job.result.clear();
+    auto destinationExists = [&](Job &check) {
+        check.result.clear();
+        folder.list(check, false);
+        for (const auto &entry : std::as_const(check.result))
+            if (str(entry, "path").compare(remote, Qt::CaseInsensitive) == 0)
+                return true;
+        return false;
     };
+    bool installed = false;
     try {
         transfer(job, temp, &file, true);
         verify(job, temp, hash);
-        checkDestination();
-        transfer(job, "/", nullptr, false, {"RNFR " + temp, "RNTO " + remote});
+        if (replaceHash.isEmpty()) {
+            require(!destinationExists(job), "Destination already exists: " + remote);
+            transfer(job, "/", nullptr, false, {"RNFR " + temp, "RNTO " + remote});
+            return;
+        }
+        verify(job, remote, replaceHash);
+        job.check();
+        // Finish the swap or restore the original even if cancellation arrives between renames.
+        Job swap;
+        const auto backup = folder.roots + "rb-" + QUuid::createUuid().toString(QUuid::Id128) + ".part";
+        auto rename = [&](const QString &from, const QString &to) {
+            transfer(swap, "/", nullptr, false, {"RNFR " + from, "RNTO " + to});
+        };
+        job.progress("Installing verified repair — " + remote);
+        try {
+            rename(remote, backup);
+            verify(swap, backup, replaceHash);
+            require(!destinationExists(swap), "Destination changed during repair: " + remote);
+            rename(temp, remote);
+            installed = true;
+            verify(swap, remote, hash);
+        } catch (...) {
+            try {
+                if (!destinationExists(swap)) {
+                    rename(backup, remote);
+                    verify(swap, remote, replaceHash);
+                    job.history << "Restored original: " + remote;
+                } else {
+                    job.errors << "Check Xbox file and possible backup: " + remote + "\n" + backup;
+                }
+            } catch (...) {
+                job.errors << "Check original Xbox file: " + remote + " and backup: " + backup;
+            }
+            throw;
+        }
+        try {
+            transfer(swap, "/", nullptr, false, {"DELE " + backup});
+        } catch (...) {
+            job.errors << "Repair verified. Check for leftover backup: " + backup;
+            job.history << job.errors.last();
+        }
     } catch (...) {
+        if (!replaceHash.isEmpty())
+            job.history << job.errors;
+        if (installed)
+            throw;
         Job cleanup;
         try {
             transfer(cleanup, "/", nullptr, false, {"DELE " + temp});

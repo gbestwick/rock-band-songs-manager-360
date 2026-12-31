@@ -705,6 +705,8 @@ class Manager : public QMainWindow {
         const auto path = str(remote.at(row->data(0, Qt::UserRole).toInt()), "path");
         const auto folder = path.left(path.lastIndexOf('/') + 1);
         QMenu menu;
+        auto repair = menu.addAction("Try ASCII recovery…");
+        menu.addSeparator();
         auto ignore = menu.addAction(files.size() == 1 ? "Mark as not a song"
                                                        : QString("Ignore %1 files").arg(files.size()));
         auto omit = menu.addAction("Omit folder from scan…");
@@ -714,6 +716,10 @@ class Manager : public QMainWindow {
         menu.addSeparator();
         menu.addAction(forceDelete);
         auto choice = menu.exec(table->viewport()->mapToGlobal(pos));
+        if (choice == repair) {
+            recover(files);
+            return;
+        }
         auto rules = omissions();
         if (choice == ignore) {
             for (const auto &file : files)
@@ -750,16 +756,36 @@ class Manager : public QMainWindow {
                 "Unsupported or changed package header: " + file.fileName());
         return base + "/" + title + "/" + type + "/" + consoleName(p);
     }
-    enum class Transfer { Upload, Remove, ForceDelete };
+    enum class Transfer { Upload, Remove, ForceDelete, Repair };
+    void recover(const List &files) {
+        const auto oldProfile = profile;
+        const auto ftp = console(false);
+        if (ftp.host.isEmpty())
+            return;
+        require(oldProfile == profile && settings.contains(prefix() + "date"),
+                "Console settings changed. Rescan and select the files again.");
+        require(!root.isEmpty() && QFileInfo(root).isDir(), "Reconnect the library to stage the recovery.");
+        QTemporaryDir scratch(QDir(root).filePath(".recovery-XXXXXX"));
+        require(scratch.isValid(), "Cannot create a recovery folder: " + scratch.errorString());
+        Job job;
+        if (!run("Try ASCII recovery", job, [&] { recoverPackages(job, ftp, files, scratch.path()); }))
+            return;
+        if (!job.result.empty())
+            executeQueue(Transfer::Repair, ftp, job.result, {}, {});
+    }
     bool reviewQueue(Transfer mode, const Ftp &ftp, const List &queue, const QSet<QString> &remaining,
                      QStringList skipped) {
-        const bool removal = mode != Transfer::Upload;
+        const bool repair = mode == Transfer::Repair;
+        const bool removal = mode == Transfer::Remove || mode == Transfer::ForceDelete;
         const bool force = mode == Transfer::ForceDelete;
         QStringList details;
         qint64 total = 0;
         for (const auto &p : queue) {
             total += p["size"].toInteger();
             details << str(p, "path") + "   " + bytes(p["size"].toInteger());
+            if (repair)
+                details << (p["asciiMatch"].toBool() ? "ASCII download matched the recovered bytes"
+                                                     : "Used reversible CRCRLF repair from binary copy");
             if (mode == Transfer::Remove)
                 details << "Local backup: " + str(p, "rel");
             auto songs = p["songs"].toArray();
@@ -769,6 +795,10 @@ class Manager : public QMainWindow {
                 details << (force ? QString("Possible songs (unverified): %1") : QString("Songs in package: %1")).arg(songs.size());
             for (int i = 0; i < songs.size(); ++i) {
                 auto s = songs[i].toObject();
+                if (repair) {
+                    details << "    " + songName(s);
+                    continue;
+                }
                 auto note =
                     removal ? (remaining.contains(key(s)) ? "Possible other copy" : "Possible LAST copy")
                             : (marks.contains(mark(p, i)) ? "Marked" : "Also included");
@@ -805,6 +835,14 @@ class Manager : public QMainWindow {
         auto go = buttons.addButton(removal ? "Delete entire packages from Xbox" : "Start uploads",
                                     QDialogButtonBox::ActionRole);
         QLineEdit confirmation;
+        if (repair) {
+            dlg.setWindowTitle("Review recovered Xbox packages");
+            label.setText(QString("%1 (%2)   •   %3 recovered files   •   %4\n"
+                                  "Replace these Xbox files with the recovered packages in binary mode?\n"
+                                  "Only files with readable song metadata and a reversible conversion are listed.")
+                              .arg(profile, ftp.host).arg(queue.size()).arg(bytes(total)));
+            go->setText("Replace on Xbox in binary mode");
+        }
         if (force) {
             dlg.setWindowTitle("Force delete Xbox files");
             label.setText(QString("%1 (%2:%3)   •   %4 files   •   %5\n"
@@ -936,6 +974,13 @@ class Manager : public QMainWindow {
                 }
             }))
             return;
+        executeQueue(mode, ftp, queue, remaining, skipped);
+    }
+    void executeQueue(Transfer mode, const Ftp &ftp, const List &queue, const QSet<QString> &remaining,
+                      const QStringList &skipped) {
+        const bool force = mode == Transfer::ForceDelete;
+        const bool removal = mode == Transfer::Remove || force;
+        const bool repair = mode == Transfer::Repair;
         if (!reviewQueue(mode, ftp, queue, remaining, skipped))
             return;
         Job job;
@@ -944,7 +989,7 @@ class Manager : public QMainWindow {
             for (const auto &p : queue) {
                 job.check();
                 auto path = str(p, "path"), hash = str(p, "hash"),
-                     source = QDir(root).filePath(str(p, "rel"));
+                     source = repair ? str(p, "source") : QDir(root).filePath(str(p, "rel"));
                 try {
                     if (force) {
                         job.item(completed + 1, queue.size(), "Check path and delete — " + path);
@@ -959,9 +1004,13 @@ class Manager : public QMainWindow {
                              (removal ? "Verify before removal — " : "Upload and read back — ") + path);
                     if (removal)
                         ftp.removePackage(job, path, hash);
-                    else
+                    else if (repair) {
+                        const auto original = str(p, "original");
+                        require(!original.isEmpty() && original != hash, "Invalid recovery reference");
+                        ftp.sendPackage(job, source, path, hash, original);
+                    } else
                         ftp.sendPackage(job, source, path, hash);
-                    job.history << (removal ? "Removed " : "Uploaded ") + path;
+                    job.history << (removal ? "Removed " : repair ? "Repaired in binary mode " : "Uploaded ") + path;
                     ++completed;
                 } catch (const std::exception &e) {
                     job.history << "Stopped — check " + path + " — " + e.what();
