@@ -269,7 +269,7 @@ class Manager : public QMainWindow {
         profiles.setEditable(true);
         profiles.addItems(settings.value("profiles", QStringList{profile}).toStringList());
         profiles.setCurrentText(profile);
-        QLineEdit host(ftp.host), user(ftp.user), pass(ftp.password);
+        QLineEdit host(ftp.host), user(ftp.user), pass(passwords.value(profile, "xboxftp"));
         pass.setEchoMode(QLineEdit::Password);
         QSpinBox port;
         port.setRange(1, 65535);
@@ -284,7 +284,7 @@ class Manager : public QMainWindow {
         layout.addRow("Folders, one per line", &folders);
         connect(&profiles, &QComboBox::currentTextChanged, &dlg, [&](QString name) {
             auto k = "console/" + name + "/";
-            pass.setText(passwords.value(name));
+            pass.setText(passwords.value(name, "xboxftp"));
             if (!settings.contains(k + "host"))
                 return;
             host.setText(settings.value(k + "host").toString());
