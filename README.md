@@ -30,6 +30,16 @@ Right-click column headings to choose fields. Instrument columns show raw DTA ra
 
 Use **Library → Refresh index** to discover packages added by another computer. Refresh adds or updates entries and preserves previously indexed files, so externally deleted files can still appear. Each computer has independent marks, aliases and snapshots. Use one importer at a time per shared folder.
 
+## Xbox comparison
+
+Run **Scan Xbox**, then open **Xbox comparison**. The dropdown filters the last scan by likely or verified matches, Xbox only, library only, mismatches, or duplicate songs on Xbox. Search applies within the filter. Only scanned, included paths count. A missing match can also mean the package was renamed.
+
+Each matched Xbox path lists the songs from its likely library package. **Xbox copies** counts appearances with the same artist and song title, including possible alternate versions. Unidentified files get one row each. Ambiguous or conflicting files appear separately from local candidates. Loose metadata is excluded.
+
+Right-click a likely match and choose **Verify against library (SHA-256)** to read both complete files and compare their hashes. This uses FTP bandwidth without saving another copy. The result lasts until the inventory reloads. A failed content match moves to **Mismatches**.
+
+Select songs and right-click to review the whole package, upload library packages without changing sync marks, import Xbox files, or **Remove selected packages from Xbox**. Selecting several songs from the same Xbox path queues that package once. Normal removal checks the backup again and applies to every song in the package. Force deletion is a separate override.
+
 ## Console transfers
 
 ### Recover packages uploaded as ASCII

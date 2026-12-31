@@ -202,7 +202,7 @@ void Ftp::download(Job &job, Object remote, QString target, bool ascii) const {
         throw std::runtime_error((target + " — " + file.errorString()).toStdString());
     require(ascii || file.size() == expected, "Incomplete download: " + path);
 }
-void Ftp::verify(Job &job, QString remote, QString hash) const {
+QString Ftp::digest(Job &job, QString remote) const {
     class Digest : public QIODevice {
       public:
         QCryptographicHash sha{QCryptographicHash::Sha256};
@@ -214,7 +214,10 @@ void Ftp::verify(Job &job, QString remote, QString hash) const {
     } out;
     out.open(QIODevice::WriteOnly | QIODevice::Unbuffered);
     transfer(job, remote, &out);
-    require(out.sha.result().toHex() == hash.toLatin1(), "Contents differ: " + remote);
+    return QString::fromLatin1(out.sha.result().toHex());
+}
+void Ftp::verify(Job &job, QString remote, QString hash) const {
+    require(digest(job, remote) == hash, "Contents differ: " + remote);
 }
 void Ftp::sendPackage(Job &job, QString local, QString remote, QString hash, QString replaceHash) const {
     require(validFtpPath(remote) && !remote.endsWith('/'), "Invalid upload path");

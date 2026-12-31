@@ -77,6 +77,9 @@ class Manager : public QMainWindow {
     QHash<QString, QString> passwords;
     QTreeWidget *table = new QTreeWidget;
     QListWidget *views = new QListWidget;
+    static constexpr int comparisonView = 9;
+    enum Group { Everything, Both, XboxOnly, LibraryOnly, Mismatch, Duplicates };
+    QComboBox *comparisonFilter = new QComboBox;
     QLineEdit *search = new QLineEdit;
     QPlainTextEdit *details = new QPlainTextEdit;
     QLabel *status = new QLabel;
@@ -304,7 +307,8 @@ class Manager : public QMainWindow {
             store(prefix(), job.result, true);
             settings.setValue(prefix() + "date",
                               QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm"));
-            views->setCurrentRow(5);
+            if (views->currentRow() != comparisonView)
+                views->setCurrentRow(5);
             refresh();
             return true;
         }
@@ -344,7 +348,7 @@ class Manager : public QMainWindow {
                         const auto &r = downloads.at(i);
                         job.item(i + 1, downloads.size(), "Checking local matches");
                         auto id = matchId(r);
-                        if (!id.isEmpty()) {
+                        if (!id.isEmpty() && (!r.contains("checkedHash") || str(r, "checkedHash") == id)) {
                             QFileInfo local(QDir(root).filePath(locations.value(id)));
                             if (local.isFile() && local.isReadable() &&
                                 local.size() == r["size"].toInteger()) {
@@ -404,7 +408,8 @@ class Manager : public QMainWindow {
         run("Saving packages", copy,
             [&] { publish(copy, root, job.result, xbox ? scratch.path() : QString()); });
         store(localKey(), copy.result);
-        views->setCurrentRow(0);
+        if (views->currentRow() != comparisonView)
+            views->setCurrentRow(0);
         refresh();
     }
 
@@ -416,6 +421,13 @@ class Manager : public QMainWindow {
             bool visible = query.isEmpty();
             for (int c = 0; !visible && c < table->columnCount(); ++c)
                 visible = row->text(c).contains(query, Qt::CaseInsensitive);
+            if (views->currentRow() == comparisonView) {
+                int group = comparisonFilter->currentIndex();
+                if (group == Duplicates)
+                    visible &= row->text(6).toInt() > 1;
+                else if (group != Everything)
+                    visible &= row->data(0, Qt::UserRole + 1).toInt() == group;
+            }
             row->setHidden(!visible);
             shown += visible;
         }
@@ -429,15 +441,19 @@ class Manager : public QMainWindow {
         Q_ASSERT(fields.size() == labels.size());
         saveColumns();
         int view = views->currentRow();
+        bool comparison = view == comparisonView;
+        comparisonFilter->setVisible(comparison);
         bool xbox = view == 5 || view == 6;
         bool packs = view == 1;
-        QString mode = xbox ? "remote" : packs ? "packages" : "songs";
+        QString mode = comparison ? "comparison" : xbox ? "remote" : packs ? "packages" : "songs";
         table->setUpdatesEnabled(false);
         table->setSortingEnabled(false);
         table->clear();
         details->clear();
         QStringList header =
-            xbox    ? QStringList{"Xbox file", "Bytes", "Library match", "Full path", "Est. songs"}
+            comparison ? QStringList{"Artist", "Song", "Library", "Xbox", "Match", "Package songs",
+                                     "Xbox copies", "Package", "Xbox path", "Library path", "Bytes"}
+            : xbox    ? QStringList{"Xbox file", "Bytes", "Library match", "Full path", "Est. songs"}
             : packs ? QStringList{"Package", "Songs", "Bytes", "Title ID", "Xbox", "Location"}
                     : QStringList{"Sync", "Artist", "Song", "Xbox", "Review", "Package"} +
                           labels.mid(2) + QStringList{"Title ID", "Bytes", "Songs in package"};
@@ -450,13 +466,15 @@ class Manager : public QMainWindow {
         QSet<QString> remoteNames, remotePairs;
         for (auto p : packages) {
             const auto total = p["songs"].toArray().size();
-            if (xbox)
+            if (xbox || comparison)
                 byHash.insert(str(p, "hash"), p);
             if (str(p, "title") != "Metadata")
                 for (auto a : names(p)) {
                     matches[signature(a, p["size"].toInteger())].insert(str(p, "hash"));
                     filenames[a.toCaseFolded()].insert(str(p, "hash"));
                 }
+            if (comparison)
+                continue;
             for (auto s : p["songs"].toArray()) {
                 auto o = s.toObject();
                 auto desc =
@@ -468,6 +486,45 @@ class Manager : public QMainWindow {
                     ids[str(o, "ID")] << desc;
             }
         }
+        QSet<QString> paired, different;
+        QHash<QString, QList<QTreeWidgetItem *>> xboxSongs;
+        auto addComparison = [&](const Object &p, int index, Group group, const QString &state) {
+            const bool local = !p.isEmpty(), onXbox = index >= 0;
+            const auto r = onXbox ? remote.at(index) : Object{};
+            const auto path = str(r, "path");
+            const auto songs = p["songs"].toArray();
+            QStringList tracks;
+            for (auto song : songs)
+                tracks << songName(song.toObject());
+            QString description = state + "\n";
+            if (onXbox)
+                description += "Xbox: " + path + "\n";
+            if (local)
+                description += "Library: " + str(p, "rel") + "\nSongs in package: " +
+                               QString::number(songs.size()) + "\n" + tracks.join('\n');
+            else
+                description += "Contents unknown. Import to identify songs.";
+            // Unidentified Xbox files still need a selectable package row.
+            for (qsizetype j = 0; j < qMax(qsizetype(1), songs.size()); ++j) {
+                const auto song = songs.isEmpty() ? Object{} : songs.at(j).toObject();
+                auto row = new QTreeWidgetItem(table, {
+                    str(song, "Artist"), local ? str(song, "Song") : "Unidentified package",
+                    local ? "Yes" : group == XboxOnly ? "No match" : "Unknown",
+                    onXbox ? "Yes" : group == LibraryOnly ? "No match" : "Unknown", state, "", "",
+                    onXbox ? path.section('/', -1) : str(p, "name"), path, str(p, "rel")});
+                if (local)
+                    row->setData(5, Qt::DisplayRole, songs.size());
+                row->setData(10, Qt::DisplayRole, (onXbox ? r : p)["size"].toInteger());
+                row->setData(0, Qt::UserRole, index);
+                row->setData(0, Qt::UserRole + 1, int(group));
+                row->setData(0, Qt::UserRole + 2, description);
+                row->setData(0, Qt::UserRole + 3, str(p, "hash"));
+                if (group == Both && !key(song).isEmpty() && !str(song, "Song").isEmpty())
+                    xboxSongs[key(song)] << row;
+                if (group == Mismatch)
+                    row->setForeground(4, QColor("#b47d15"));
+            }
+        };
         for (int i = 0; i < remote.size(); ++i) {
             auto r = remote[i];
             auto path = str(r, "path"), name = path.section('/', -1);
@@ -475,7 +532,7 @@ class Manager : public QMainWindow {
             auto sig = signature(name, size);
             remoteNames.insert(name.toCaseFolded());
             remotePairs.insert(sig);
-            if (!xbox)
+            if (!xbox && !comparison)
                 continue;
             int count = matches.value(sig).size();
             if (view == 6 && count == 1)
@@ -484,6 +541,24 @@ class Manager : public QMainWindow {
                          : count                                   ? "Likely present"
                          : filenames.contains(name.toCaseFolded()) ? "Size mismatch"
                                                                    : "Unidentified";
+            if (comparison) {
+                if (count == 1) {
+                    auto id = matchId(r);
+                    auto checked = str(r, "checkedHash");
+                    if (!checked.isEmpty() && checked != id) {
+                        different.insert(id);
+                        addComparison({}, i, Mismatch, "Contents differ");
+                    } else {
+                        paired.insert(id);
+                        addComparison(byHash.value(id), i, Both,
+                                      checked == id ? "Verified (SHA-256)" : "Likely (name + size)");
+                    }
+                } else if (count || filenames.contains(name.toCaseFolded()))
+                    addComparison({}, i, Mismatch, state);
+                else
+                    addComparison({}, i, XboxOnly, "No library match");
+                continue;
+            }
             auto row = new QTreeWidgetItem(table, {name, QString(), state, path});
             row->setData(1, Qt::DisplayRole, size);
             row->setData(0, Qt::UserRole, i);
@@ -520,6 +595,17 @@ class Manager : public QMainWindow {
                 }
                 if (str(p, "title") == "Metadata")
                     state = "Metadata only";
+                if (comparison) {
+                    if (paired.contains(str(p, "hash")) || str(p, "title") == "Metadata")
+                        continue;
+                    if (different.contains(str(p, "hash")))
+                        state = "Contents differ";
+                    if (state == "No match")
+                        addComparison(p, -1, LibraryOnly, "No Xbox match");
+                    else
+                        addComparison(p, -1, state == "Not scanned" ? Everything : Mismatch, state);
+                    continue;
+                }
                 if (view == 7 && state != "No match")
                     continue;
                 if (view == 8 && state != "Size mismatch" && state != "Ambiguous")
@@ -580,11 +666,20 @@ class Manager : public QMainWindow {
                                      (same.size() > 1 ? "\nRelated entries\n" + same.join('\n') : ""));
                 }
             }
+        for (const auto &rows : std::as_const(xboxSongs))
+            for (auto row : rows)
+                row->setData(6, Qt::DisplayRole, rows.size());
         table->header()->setStretchLastSection(false);
         for (int c = 0; c < header.size(); ++c)
             table->setColumnWidth(c, c == 0 && !packs && !xbox ? 56 : c == 1 || c == 2 ? 210 : 145);
+        if (comparison) {
+            const int widths[] = {170, 230, 80, 85, 165, 125, 110, 200, 340, 320, 110};
+            Q_ASSERT(std::size(widths) == header.size());
+            for (int c = 0; c < header.size(); ++c)
+                table->setColumnWidth(c, widths[c]);
+        }
         table->setSortingEnabled(true);
-        table->sortByColumn(xbox || packs ? 0 : 1, Qt::AscendingOrder);
+        table->sortByColumn(comparison || xbox || packs ? 0 : 1, Qt::AscendingOrder);
         auto columns = settings.value("columns/" + mode).toByteArray();
         if (columns.isEmpty()) {
             for (int c = 0; c < header.size(); ++c)
@@ -592,7 +687,7 @@ class Manager : public QMainWindow {
         } else
             table->header()->restoreState(columns);
         // Append logically to preserve older saved column layouts, then place the count beside the song.
-        if (!packs && (columns.isEmpty() || !settings.value("hasCount/" + mode).toBool())) {
+        if (!comparison && !packs && (columns.isEmpty() || !settings.value("hasCount/" + mode).toBool())) {
             auto h = table->header();
             int column = header.size() - 1;
             h->showSection(column);
@@ -632,11 +727,18 @@ class Manager : public QMainWindow {
         render();
     }
     List selectedRemote() const {
-        require(table->property("mode") == "remote", "Select files in the Xbox files view.");
+        require(table->property("mode") == "remote" || table->property("mode") == "comparison",
+                "Select Xbox files in Xbox comparison or Xbox files.");
         List files;
-        for (auto row : table->selectedItems())
-            if (!row->isHidden())
-                files << remote.at(row->data(0, Qt::UserRole).toInt());
+        QSet<int> seen;
+        for (auto row : table->selectedItems()) {
+            int index = row->data(0, Qt::UserRole).toInt();
+            if (row->isHidden() || seen.contains(index))
+                continue;
+            require(index >= 0, "Select only rows with an Xbox path.");
+            seen.insert(index);
+            files << remote.at(index);
+        }
         require(!files.empty(), "Select at least one Xbox file.");
         return files;
     }
@@ -692,7 +794,38 @@ class Manager : public QMainWindow {
         if (dialog.exec())
             saveOmissions(rules);
     }
-    void xboxMenu(QPoint pos, QAction *manage, QAction *forceDelete) {
+    void verifyMatches(List files) {
+        auto savedProfile = profile;
+        auto ftp = console(false);
+        if (ftp.host.isEmpty())
+            return;
+        require(savedProfile == profile && settings.contains(prefix() + "date"),
+                "Console settings changed. Scan again and reselect the files.");
+        QHash<QString, QString> locations, checked;
+        QSet<QString> selected;
+        for (const auto &file : files)
+            selected.insert(str(file, "path"));
+        for (const auto &p : packages)
+            locations.insert(str(p, "hash"), QDir(root).filePath(str(p, "rel")));
+        Job job;
+        run("Verifying Xbox packages", job, [&] {
+            for (int i = 0; i < files.size(); ++i) {
+                const auto &file = files.at(i);
+                auto id = matchId(file), path = str(file, "path");
+                job.item(i + 1, files.size(), path);
+                require(!id.isEmpty() && hashFile(job, locations.value(id)) == id,
+                        "Library package changed. Refresh the index before verifying " + path);
+                checked.insert(path, ftp.digest(job, path));
+            }
+        });
+        for (auto &file : remote) {
+            auto path = str(file, "path");
+            if (selected.contains(path))
+                file["checkedHash"] = checked.value(path);
+        }
+        render();
+    }
+    void xboxMenu(QPoint pos, QAction *manage, QAction *forceDelete, QAction *remove, QAction *download) {
         auto row = table->itemAt(pos);
         if (!row)
             return;
@@ -701,10 +834,46 @@ class Manager : public QMainWindow {
             table->setCurrentItem(row);
             row->setSelected(true);
         }
+        QMenu menu;
+        if (table->property("mode") == "comparison") {
+            QSet<QString> hashes;
+            bool allXbox = true, allLocal = true, allPaired = true;
+            for (auto item : table->selectedItems()) {
+                if (item->isHidden())
+                    continue;
+                bool onXbox = item->data(0, Qt::UserRole).toInt() >= 0;
+                allXbox &= onXbox;
+                allLocal &= !onXbox;
+                allPaired &= item->data(0, Qt::UserRole + 1).toInt() == Both;
+                hashes.insert(item->data(0, Qt::UserRole + 3).toString());
+            }
+            auto description = row->data(0, Qt::UserRole + 2).toString();
+            if (!row->data(0, Qt::UserRole + 3).toString().isEmpty())
+                menu.addAction("Show all songs in package…", this,
+                               [this, description] { info("Package contents", description); });
+            if (!allXbox) {
+                if (allLocal)
+                    menu.addAction("Upload selected packages to Xbox…", this, [this, hashes] {
+                        safe([&] { transferQueue(Transfer::Upload, hashes); });
+                    });
+                else
+                    menu.addAction("Select only Xbox or only library rows")->setEnabled(false);
+                menu.exec(table->viewport()->mapToGlobal(pos));
+                return;
+            }
+            menu.addAction(download);
+            if (allPaired) {
+                menu.addAction("Verify against library (SHA-256)…", this, [this] {
+                    safe([&] { verifyMatches(selectedRemote()); });
+                });
+                menu.addAction(remove);
+            }
+        }
         const auto files = selectedRemote();
         const auto path = str(remote.at(row->data(0, Qt::UserRole).toInt()), "path");
         const auto folder = path.left(path.lastIndexOf('/') + 1);
-        QMenu menu;
+        if (table->property("mode") == "remote")
+            menu.addAction(remove);
         auto repair = menu.addAction("Try ASCII recovery…");
         menu.addSeparator();
         auto ignore = menu.addAction(files.size() == 1 ? "Mark as not a song"
@@ -864,7 +1033,7 @@ class Manager : public QMainWindow {
         dlg.resize(860, 560);
         return dlg.exec() == QDialog::Accepted && (!force || confirmation.text() == "DELETE");
     }
-    void transferQueue(Transfer mode) {
+    void transferQueue(Transfer mode, QSet<QString> uploads = {}) {
         const bool removal = mode != Transfer::Upload;
         const bool force = mode == Transfer::ForceDelete;
         require(force || !root.isEmpty(), "Choose a library first.");
@@ -873,7 +1042,7 @@ class Manager : public QMainWindow {
             for (auto r : selectedRemote())
                 selected[str(r, "path")] = r["size"].toInteger();
         } else
-            require(!marks.empty(), "Mark songs or artists before uploading.");
+            require(!uploads.empty() || !marks.empty(), "Mark songs or artists before uploading.");
         auto savedProfile = profile;
         auto ftp = console(false);
         if (ftp.host.isEmpty())
@@ -930,9 +1099,10 @@ class Manager : public QMainWindow {
             if (!ok)
                 return;
             for (auto p : packages) {
-                bool wanted = false;
-                for (int i = 0; i < p["songs"].toArray().size(); ++i)
-                    wanted |= marks.contains(mark(p, i));
+                bool wanted = uploads.contains(str(p, "hash"));
+                if (uploads.isEmpty())
+                    for (int i = 0; i < p["songs"].toArray().size(); ++i)
+                        wanted |= marks.contains(mark(p, i));
                 if (!wanted || str(p, "title") == "Metadata")
                     continue;
                 if (present.contains(str(p, "hash"))) {
@@ -1021,7 +1191,7 @@ class Manager : public QMainWindow {
         auto result = QString("%1 of %2 packages completed.").arg(completed).arg(queue.size());
         if (!fetch(ftp)) {
             settings.setValue(prefix() + "date", "Refresh required");
-            filter();
+            refresh();
             result += " Scan again before relying on this inventory.";
         }
         info("Transfer results", result + "\n" + job.history.join('\n'));
@@ -1149,9 +1319,10 @@ class Manager : public QMainWindow {
             if (!ftp.host.isEmpty())
                 fetch(ftp);
         });
-        action(consoleMenu, "Import from Xbox", [&] { import({}, selectedRemote()); });
+        auto download = action(consoleMenu, "Import from Xbox", [&] { import({}, selectedRemote()); });
         action(consoleMenu, "Force download…", [&] { import({}, selectedRemote(), true); }, false);
-        action(consoleMenu, "Remove selected packages…", [&] { transferQueue(Transfer::Remove); }, false);
+        auto remove = action(consoleMenu, "Remove selected packages from Xbox…",
+                             [&] { transferQueue(Transfer::Remove); }, false);
         auto forceDelete = action(consoleMenu, "Force delete selected files…",
                                   [&] { transferQueue(Transfer::ForceDelete); }, false);
         action(
@@ -1182,13 +1353,23 @@ class Manager : public QMainWindow {
         setCentralWidget(split);
         split->addWidget(views);
         views->addItems({"All songs", "Packages", "Duplicates", "ID conflicts", "Marked for sync",
-                         "Xbox files", "Unmatched Xbox", "No Xbox match", "Mismatches"});
+                         "Xbox files", "Unmatched Xbox", "No Xbox match", "Mismatches",
+                         "Xbox comparison"});
         views->setSpacing(4);
         views->setCurrentRow(0);
         views->setMaximumWidth(225);
         auto right = new QSplitter(Qt::Vertical);
         split->addWidget(right);
-        right->addWidget(table);
+        auto listing = new QWidget;
+        auto layout = new QVBoxLayout(listing);
+        layout->setContentsMargins(0, 0, 0, 0);
+        comparisonFilter->addItems({"Everything", "On both (likely or verified)", "Xbox only (no library match)",
+                                    "Library only (no Xbox match)", "Mismatches", "Duplicate songs on Xbox"});
+        comparisonFilter->setAccessibleName("Filter Xbox comparison");
+        connect(comparisonFilter, &QComboBox::currentIndexChanged, this, [this] { filter(); });
+        layout->addWidget(comparisonFilter);
+        layout->addWidget(table);
+        right->addWidget(listing);
         right->addWidget(details);
         details->setReadOnly(true);
         split->setSizes({175, 1075});
@@ -1199,9 +1380,9 @@ class Manager : public QMainWindow {
         table->setSelectionMode(QAbstractItemView::ExtendedSelection);
         table->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(table, &QTreeWidget::customContextMenuRequested, this,
-                [this, manage, forceDelete, markAction, artist, clear](QPoint pos) {
-            if (table->property("mode") == "remote")
-                safe([&] { xboxMenu(pos, manage, forceDelete); });
+                [this, manage, forceDelete, remove, download, markAction, artist, clear](QPoint pos) {
+            if (table->property("mode") == "remote" || table->property("mode") == "comparison")
+                safe([&] { xboxMenu(pos, manage, forceDelete, remove, download); });
             else if (table->property("mode") == "songs")
                 QMenu::exec({markAction, artist, clear}, table->viewport()->mapToGlobal(pos), nullptr, table);
         });
