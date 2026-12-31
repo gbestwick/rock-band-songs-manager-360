@@ -974,7 +974,7 @@ class Manager : public QMainWindow {
             executeQueue(Transfer::Repair, ftp, job.result, {}, {});
     }
     bool reviewQueue(Transfer mode, const Ftp &ftp, const List &queue, const QSet<QString> &remaining,
-                     QStringList skipped) {
+                     QStringList skipped, bool &skipVerification) {
         const bool repair = mode == Transfer::Repair;
         const bool removal = mode == Transfer::Remove || mode == Transfer::ForceDelete;
         const bool force = mode == Transfer::ForceDelete;
@@ -987,7 +987,7 @@ class Manager : public QMainWindow {
                 details << (p["asciiMatch"].toBool() ? "ASCII download matched the recovered bytes"
                                                      : "Used reversible CRCRLF repair from binary copy");
             if (mode == Transfer::Remove)
-                details << "Local backup: " + str(p, "rel");
+                details << "Library match: " + str(p, "rel");
             auto songs = p["songs"].toArray();
             if (force && songs.isEmpty())
                 details << "Unknown contents — no unique local match";
@@ -1024,8 +1024,7 @@ class Manager : public QMainWindow {
                 .arg(
                     bytes(total),
                     removal
-                        ? "Local backups checked. Each Xbox file must match before deletion.\nLast-copy "
-                          "warnings are estimates based on the other scanned packages."
+                        ? "Song lists and last-copy warnings are estimates based on the latest scan."
                         : "Each upload will be read back and verified before it is installed."));
         layout.addWidget(&label);
         QPlainTextEdit items(details.join('\n'));
@@ -1034,6 +1033,21 @@ class Manager : public QMainWindow {
         QDialogButtonBox buttons(QDialogButtonBox::Cancel);
         auto go = buttons.addButton(removal ? "Delete entire packages from Xbox" : "Start uploads",
                                     QDialogButtonBox::ActionRole);
+        QCheckBox skip("Skip verification for this removal");
+        QLabel warning;
+        if (mode == Transfer::Remove) {
+            layout.addWidget(&skip);
+            layout.addWidget(&warning);
+            auto update = [&](bool unchecked) {
+                warning.setText(unchecked
+                    ? "Only Xbox paths and sizes will be checked. You could delete your only copy."
+                    : "Each local backup and Xbox package must match the catalogue hash before deletion.");
+                go->setText(unchecked ? "Delete from Xbox without verification"
+                                      : "Delete entire packages from Xbox");
+            };
+            connect(&skip, &QCheckBox::toggled, &dlg, update);
+            update(false);
+        }
         QLineEdit confirmation;
         if (repair) {
             dlg.setWindowTitle("Review recovered Xbox packages");
@@ -1062,7 +1076,10 @@ class Manager : public QMainWindow {
         connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
         layout.addWidget(&buttons);
         dlg.resize(860, 560);
-        return dlg.exec() == QDialog::Accepted && (!force || confirmation.text() == "DELETE");
+        if (dlg.exec() != QDialog::Accepted || (force && confirmation.text() != "DELETE"))
+            return false;
+        skipVerification = mode == Transfer::Remove && skip.isChecked();
+        return true;
     }
     void transferQueue(Transfer mode, QSet<QString> uploads = {}) {
         const bool removal = mode != Transfer::Upload;
@@ -1147,31 +1164,29 @@ class Manager : public QMainWindow {
         }
         const auto rules = omissions();
         Job checks;
-        if (!force && !run("Checking local packages", checks, [&] {
+        if (!removal && !run("Checking local packages", checks, [&] {
                 for (int i = 0; i < queue.size(); ++i) {
                     auto &p = queue[i];
                     checks.item(i + 1, queue.size(), str(p, "name"));
                     auto path = QDir(root).filePath(str(p, "rel"));
                     require(hashFile(checks, path) == str(p, "hash"), "Local package changed: " + path);
-                    if (!removal) {
-                        auto target = uploadPath(p, str(p, "base"));
-                        require(!omitted(rules, target), "Destination omitted from scans: " + target +
-                                    "\nReview Xbox → Scan exclusions before uploading.");
-                        bool covered = false;
-                        for (auto dir : ftp.roots.split('\n', Qt::SkipEmptyParts)) {
-                            dir = dir.trimmed();
-                            if (!dir.endsWith('/'))
-                                dir += "/";
-                            if (target.startsWith(dir, Qt::CaseInsensitive))
-                                covered = true;
-                        }
-                        require(covered,
-                                "Add the destination to the profile's scan folders first: " + target);
-                        require(!occupied.contains(target.toCaseFolded()),
-                                "Destination conflict: " + target);
-                        occupied.insert(target.toCaseFolded());
-                        p["path"] = target;
+                    auto target = uploadPath(p, str(p, "base"));
+                    require(!omitted(rules, target), "Destination omitted from scans: " + target +
+                                "\nReview Xbox → Scan exclusions before uploading.");
+                    bool covered = false;
+                    for (auto dir : ftp.roots.split('\n', Qt::SkipEmptyParts)) {
+                        dir = dir.trimmed();
+                        if (!dir.endsWith('/'))
+                            dir += "/";
+                        if (target.startsWith(dir, Qt::CaseInsensitive))
+                            covered = true;
                     }
+                    require(covered,
+                            "Add the destination to the profile's scan folders first: " + target);
+                    require(!occupied.contains(target.toCaseFolded()),
+                            "Destination conflict: " + target);
+                    occupied.insert(target.toCaseFolded());
+                    p["path"] = target;
                 }
             }))
             return;
@@ -1182,20 +1197,32 @@ class Manager : public QMainWindow {
         const bool force = mode == Transfer::ForceDelete;
         const bool removal = mode == Transfer::Remove || force;
         const bool repair = mode == Transfer::Repair;
-        if (!reviewQueue(mode, ftp, queue, remaining, skipped))
+        bool skipVerification = false;
+        if (!reviewQueue(mode, ftp, queue, remaining, skipped, skipVerification))
             return;
         Job job;
         int completed = 0;
-        run(force ? "Force delete" : removal ? "Verify and remove" : "Upload and verify", job, [&] {
+        run(force ? "Force delete" : skipVerification ? "Remove without verification"
+            : removal ? "Verify and remove" : "Upload and verify", job, [&] {
+            // Check the entire batch before deleting the first package.
+            if (mode == Transfer::Remove && !skipVerification && queue.size() > 1) {
+                for (int i = 0; i < queue.size(); ++i) {
+                    const auto &p = queue.at(i);
+                    auto path = QDir(root).filePath(str(p, "rel"));
+                    job.item(i + 1, queue.size(), "Checking backups — " + path);
+                    require(hashFile(job, path) == str(p, "hash"), "Backup unavailable or changed: " + path);
+                }
+            }
             for (const auto &p : queue) {
                 job.check();
                 auto path = str(p, "path"), hash = str(p, "hash"),
                      source = repair ? str(p, "source") : QDir(root).filePath(str(p, "rel"));
                 try {
-                    if (force) {
+                    if (force || skipVerification) {
                         job.item(completed + 1, queue.size(), "Check path and delete — " + path);
                         ftp.removeUnverified(job, path, p["size"].toInteger());
-                        job.history << "Force deleted without backup verification: " + path;
+                        job.history << (force ? "Force deleted without backup verification: "
+                                              : "Removed without verification: ") + path;
                         ++completed;
                         continue;
                     }
