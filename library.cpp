@@ -31,6 +31,7 @@ Object metadata(const Song &s) {
     for (auto &[key, val] : s.extra)
         o[text(key)] = text(val);
     o["clearVorbis"] = s.clearVorbis;
+    o["audioVersion"] = int(s.audioVersion);
     return o;
 }
 } // namespace

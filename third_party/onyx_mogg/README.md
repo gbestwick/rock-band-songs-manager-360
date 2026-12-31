@@ -1,0 +1,1 @@
+These MOGG reader files come from mtolly/onyx, commit 033b4be7a26c967de28119cc5ebfb0733d4e112d, under its GPLv3 license. The original source is at https://github.com/mtolly/onyx/tree/033b4be7a26c967de28119cc5ebfb0733d4e112d/haskell/packages/onyx-moggcrypt/cbits. Only the reader's required source files are included. Local integration changes are kept outside this directory.

@@ -156,6 +156,14 @@ std::vector<Song> readPackage(std::ifstream& file, uint64_t start, uint64_t size
         auto it = audio.find(lower(song.audioPath) + ".mogg");
         if (it == audio.end()) continue;
         const auto &e = it->second;
+        Byte version[4];
+        try {
+            v.read(v.offset(v.physical(e.block)), version, 4);
+            song.audioVersion = version[0] | (version[1] << 8) | (version[2] << 16) | (version[3] << 24);
+        } catch (const std::runtime_error &) {
+            file.clear();
+            continue;
+        }
         unsigned skip = 0;
         try {
             skip = v.vorbisOffset(e.block, e.size, e.consecutive);
@@ -163,7 +171,7 @@ std::vector<Song> readPackage(std::ifstream& file, uint64_t start, uint64_t size
             file.clear();
         }
         song.clearVorbis = skip != 0;
-        if (!play || !skip) continue;
+        if (!play || (!skip && song.audioVersion != 16)) continue;
 
         // Vorbis seeks to the end for duration. Remember fragmented blocks for later seeks.
         std::vector<Block> chain{e.block};

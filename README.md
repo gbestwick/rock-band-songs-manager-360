@@ -42,9 +42,9 @@ Select a library song in **All songs**, another song list, or **Xbox comparison*
 - Use **Full song** for the entire track. Drag the position slider to seek. Volume is saved locally.
 - **Auto-preview** starts a preview after the selection settles for 450 ms. It starts off each session and cannot be combined with full-song playback.
 
-The player reads unencrypted Vorbis directly from the library package, even when the selected row is an Xbox match. It mixes channels into stereo using the package’s pan and volume settings. It never downloads from the Xbox for playback. Import Xbox-only packages first.
+The player reads unencrypted MOGG v10 and MOGG v16 directly from the library package, even when the selected row is an Xbox match. It mixes channels into stereo using the package’s pan and volume settings. It never downloads from the Xbox for playback. Import Xbox-only packages first.
 
-**Unsupported for Preview** indicates protected, missing or unsupported audio. Older library entries are checked when played. **Library → Refresh index** updates the stored header checks. **Preview sync** remains a separate transfer review.
+**Unsupported for Preview** indicates missing or unsupported audio. **Library → Refresh index** updates existing entries so MOGG v16 songs become selectable. Other encrypted versions may still be unsupported. **Preview sync** remains a separate transfer review.
 
 ## Xbox comparison
 
@@ -109,6 +109,8 @@ cmake --install build --config Release --prefix "$HOME/.local"
 On Linux, start `~/.local/bin/rbsm360`. On Windows use a local installation prefix and run `bin/rbsm360.exe`. Set `-DDEPLOY=ON` at configure time to bundle Qt through its deployment tools.
 
 To run the optional Linux playback test, configure with `-DPLAYER_TEST=ON`, build, then run `python3 tests/player.py build/player-test`. It uses FFmpeg to generate a test tone and runs with OpenAL Soft’s silent output.
+
+The MOGG v16 reader comes from [Onyx](https://github.com/mtolly/onyx) under GPLv3. The included source and exact revision are recorded in [third_party/onyx_mogg/README.md](third_party/onyx_mogg/README.md).
 
 The package and archive readers and extended DTA parser derive from [Rock Band DTA Inventory](https://github.com/gbestwick/rockband-dta-inventory/tree/f7051d17b6e3a5ae95e61c845f4e1819f795d8ee).
 

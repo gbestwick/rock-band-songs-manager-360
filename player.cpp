@@ -6,6 +6,7 @@
 #include <alc.h>
 #include <cmath>
 #include <vorbis/vorbisfile.h>
+#include "third_party/onyx_mogg/VorbisReader.h"
 
 namespace {
 struct Stream {
@@ -48,9 +49,29 @@ double number(const std::vector<std::string> &values, size_t i, double fallback 
 
 void output(Playback &audio, Stream &stream, const Song &song, bool full) {
     OggVorbis_File vf{};
-    require(stream.size <= LONG_MAX &&
-                ov_open_callbacks(&stream, &vf, nullptr, 0,
-                                  {Stream::get, Stream::move, nullptr, Stream::tell}) == 0,
+    VorbisReader reader;
+    ov_callbacks callbacks{Stream::get, Stream::move, nullptr, Stream::tell};
+    if (song.audioVersion == 16) {
+        unsigned char header[20];
+        require(stream.size <= LONG_MAX && stream.size >= sizeof header, "Invalid MOGG v16 size");
+        stream.read(0, reinterpret_cast<char *>(header), sizeof header);
+        unsigned offset = header[4] | (header[5] << 8) | (header[6] << 16) | (header[7] << 24);
+        require(header[0] == 16 && !header[1] && !header[2] && !header[3] &&
+                    offset >= sizeof header && offset < stream.size, "Invalid MOGG v16 header");
+        require(reader.Open(&stream, callbacks) == 0, "Cannot read MOGG v16 audio");
+        callbacks = {
+            [](void *out, size_t unit, size_t count, void *ptr) -> size_t {
+                return static_cast<VorbisReader *>(ptr)->ReadRaw(out, unit, count);
+            },
+            [](void *ptr, ogg_int64_t offset, int whence) -> int {
+                return static_cast<VorbisReader *>(ptr)->SeekRaw(offset, whence);
+            },
+            nullptr,
+            [](void *ptr) -> long { return static_cast<VorbisReader *>(ptr)->TellRaw(); }
+        };
+    }
+    void *datasource = song.audioVersion == 16 ? static_cast<void *>(&reader) : static_cast<void *>(&stream);
+    require(ov_open_callbacks(datasource, &vf, nullptr, 0, callbacks) == 0,
             "Unsupported for Preview");
     auto clear = qScopeGuard([&] { ov_clear(&vf); });
     auto info = ov_info(&vf, 0);
@@ -298,7 +319,7 @@ void Player::halt() {
     audio.stop = true;
     pending = false;
     stop->setEnabled(false);
-    play->setEnabled(!path.isEmpty() && song["clearVorbis"].toBool(true));
+    play->setEnabled(!path.isEmpty() && (song["clearVorbis"].toBool(true) || song["audioVersion"].toInt() == 16));
     title->setText(label);
     title->setToolTip(label);
     time->clear();

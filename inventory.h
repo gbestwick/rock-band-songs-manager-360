@@ -12,6 +12,7 @@ struct Song {
     std::string key, id, name, artist, album, year, audioPath;
     std::vector<std::string> preview, pans, vols;
     bool clearVorbis = false;
+    unsigned audioVersion = 0;
     std::map<std::string, std::string> extra;
 };
 
