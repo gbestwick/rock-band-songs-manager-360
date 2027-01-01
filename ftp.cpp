@@ -128,17 +128,47 @@ bool omitted(const QStringList &rules, const QString &path) {
     return false;
 }
 
+// The default targets and content types come from RB3-Xbox360-Title-IDs.json.
+static int songPathDepth(const QString &path, bool blitz) {
+    const auto parts = path.toUpper().split('/', Qt::SkipEmptyParts);
+    if (parts.size() > 1 && parts[1] != "CONTENT")
+        return -1;
+    if (parts.size() > 2 && parts[2] != "0000000000000000")
+        return -1;
+    if (parts.size() > 3 && parts[3] != "45410829" && parts[3] != "45410869" &&
+        parts[3] != "45410914" && !(blitz && parts[3] == "5841122D"))
+        return -1;
+    if (parts.size() > 4 && parts[4] != "00000001" && parts[4] != "00000002")
+        return -1;
+    return parts.size();
+}
+
 void Ftp::list(Job &job, bool recursive, const QStringList &rules) const {
     QRegularExpression unixLine(R"(^([d-])\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s(.+)$)");
     QRegularExpression dos(R"(^\d+[-/]\d+[-/]\d+\s+\S+\s+(<DIR>|\d+)\s+(.+)$)",
                            QRegularExpression::CaseInsensitiveOption);
     auto queue = roots.split('\n', Qt::SkipEmptyParts);
+    const auto scanRoots = queue;
+    auto permitsBlitz = [&](const QString &path) {
+        const auto volume = path.section('/', 1, 1);
+        const auto prefix = "/" + volume + "/Content/0000000000000000/5841122D/";
+        return std::any_of(scanRoots.cbegin(), scanRoots.cend(), [&](const QString &root) {
+            auto normalized = root.trimmed();
+            if (!normalized.endsWith('/'))
+                normalized += "/";
+            return normalized.startsWith(prefix, Qt::CaseInsensitive) &&
+                   songPathDepth(normalized, true) >= 0;
+        });
+    };
     QSet<QString> seen;
     require(!queue.empty(), "Choose a content folder");
     while (!queue.empty()) {
         auto dir = queue.takeFirst().trimmed();
         if (!dir.endsWith('/'))
             dir += "/";
+        const int depth = recursive ? songPathDepth(dir, permitsBlitz(dir)) : 5;
+        if (depth < 0)
+            continue;
         if (seen.contains(dir) || omitted(rules, dir))
             continue;
         seen.insert(dir);
@@ -175,7 +205,7 @@ void Ftp::list(Job &job, bool recursive, const QStringList &rules) const {
                     "Unsupported FTP filename");
             if (folder && recursive)
                 queue << dir + name + "/";
-            else if (!omitted(rules, dir + name))
+            else if (depth >= 5 && !omitted(rules, dir + name))
                 job.result.append(Object{{"path", dir + name}, {"size", folder ? -1 : size.toLongLong()}});
         }
     }
