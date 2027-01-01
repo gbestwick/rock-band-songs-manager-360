@@ -699,6 +699,7 @@ class Manager : public QMainWindow {
                 if (packs) {
                     auto row = new QTreeWidgetItem(
                         table, {str(p, "name"), "", "", str(p, "title"), state, str(p, "rel")});
+                    row->setData(0, Qt::UserRole, i);
                     row->setData(1, Qt::DisplayRole, songs.size());
                     row->setData(2, Qt::DisplayRole, size);
                     for (auto s : songs)
@@ -1452,6 +1453,69 @@ class Manager : public QMainWindow {
         }
         info("Transfer results", result + "\n" + job.history.join('\n'));
     }
+    void planPackage() {
+        require(table->property("mode") == "packages", "Select source packages in the Packages view.");
+        QMap<QString, QList<QPair<Object, QString>>> tracks;
+        int sourceCount = 0;
+        for (auto row : table->selectedItems()) {
+            if (row->isHidden())
+                continue;
+            const auto &package = packages.at(row->data(0, Qt::UserRole).toInt());
+            if (str(package, "title") == "Metadata")
+                continue;
+            ++sourceCount;
+            for (const auto &entry : package["songs"].toArray()) {
+                auto song = entry.toObject();
+                auto group = key(song);
+                if (group.isEmpty() || str(song, "Song").trimmed().isEmpty())
+                    group = songName(song);
+                tracks[group].append({song, str(package, "rel")});
+            }
+        }
+        require(!tracks.isEmpty(), "Select at least one package with songs.");
+        QDialog dialog(this);
+        dialog.setWindowTitle("Plan a song package");
+        QVBoxLayout layout(&dialog);
+        QLabel help("Uncheck tracks to leave them out. Compare possible overlaps using the source "
+                    "package, shortname and song ID. This preview does not create a package file.");
+        help.setWordWrap(true);
+        layout.addWidget(&help);
+        QTreeWidget list;
+        list.setHeaderLabels({"Song", "Source package", "Shortname", "Song ID"});
+        list.setColumnWidth(0, 300);
+        list.setColumnWidth(1, 320);
+        int overlaps = 0;
+        for (const auto &group : std::as_const(tracks)) {
+            QTreeWidgetItem *parent = nullptr;
+            if (group.size() > 1) {
+                ++overlaps;
+                parent = new QTreeWidgetItem(&list, {songName(group.first().first) + " (possible overlap)"});
+            }
+            for (const auto &[song, path] : group) {
+                QStringList cells{songName(song), path, str(song, "Shortname"), str(song, "ID")};
+                auto item = parent ? new QTreeWidgetItem(parent, cells) : new QTreeWidgetItem(&list, cells);
+                item->setCheckState(0, Qt::Checked);
+            }
+        }
+        list.expandAll();
+        layout.addWidget(&list);
+        QLabel summary;
+        auto update = [&] {
+            int included = 0;
+            for (QTreeWidgetItemIterator it(&list, QTreeWidgetItemIterator::Checked); *it; ++it)
+                ++included;
+            summary.setText(QString("%1 tracks included · %2 source packages · %3 possible overlap groups")
+                                .arg(included).arg(sourceCount).arg(overlaps));
+        };
+        connect(&list, &QTreeWidget::itemChanged, &dialog, update);
+        update();
+        layout.addWidget(&summary);
+        QDialogButtonBox buttons(QDialogButtonBox::Close);
+        connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout.addWidget(&buttons);
+        dialog.resize(980, 580);
+        dialog.exec();
+    }
     void preview() {
         QStringList lines;
         QHash<QString, QStringList> versions;
@@ -1565,6 +1629,7 @@ class Manager : public QMainWindow {
             if (!path.isEmpty())
                 import({path});
         });
+        action(file, "Plan a song package…", [&] { planPackage(); }, false);
         action(file, "Refresh index", [&] { index(); }, false);
         action(file, "Error log", [&] { info("Session errors", errors.join('\n')); }, false);
         bar->addSeparator();
