@@ -42,9 +42,9 @@ Select a library song in **All songs**, another song list, or **Xbox comparison*
 - Use **Full song** for the entire track. Drag the position slider to seek. Volume is saved locally.
 - **Auto-preview** starts a preview after the selection settles for 450 ms. It starts off each session and cannot be combined with full-song playback.
 
-The player reads unencrypted MOGG v10 and supported encrypted MOGG v15–16 directly from the library package, even when the selected row is an Xbox match. It mixes channels into stereo using the package’s pan and volume settings. It never downloads from the Xbox for playback. Import Xbox-only packages first.
+The player reads unencrypted MOGG v10 and supported encrypted MOGG v11–16 directly from the library package, even when the selected row is an Xbox match. It mixes channels into stereo using the package’s pan and volume settings. It never downloads from the Xbox for playback. Import Xbox-only packages first.
 
-**Unsupported for Preview** indicates missing or unsupported audio. **Library → Refresh index** updates existing entries so MOGG v15–16 songs become selectable. Other encrypted versions may still be unsupported. **Preview sync** remains a separate transfer review.
+**Unsupported for Preview** indicates missing or unsupported audio. **Library → Refresh index** updates existing entries so MOGG v11–16 songs become selectable. Other encrypted versions may still be unsupported. **Preview sync** remains a separate transfer review.
 
 ## Xbox comparison
 

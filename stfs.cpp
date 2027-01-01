@@ -171,7 +171,7 @@ std::vector<Song> readPackage(std::ifstream& file, uint64_t start, uint64_t size
             file.clear();
         }
         song.clearVorbis = skip != 0;
-        if (!play || (!skip && (song.audioVersion < 15 || song.audioVersion > 16))) continue;
+        if (!play || (!skip && (song.audioVersion < 11 || song.audioVersion > 16))) continue;
 
         // Vorbis seeks to the end for duration. Remember fragmented blocks for later seeks.
         std::vector<Block> chain{e.block};

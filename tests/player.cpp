@@ -10,7 +10,7 @@ int main(int argc, char **argv) {
     qInfo() << error << audio.elapsed.load() << audio.duration.load();
     if (!error.isEmpty() || audio.duration != 750 || audio.elapsed != 750)
         return 2;
-    if (audio.run(argv[1], 1, {}, false) != "Unsupported for Preview")
+    if (!audio.run(argv[1], 1, {{"Shortname", "other"}, {"Song", "Other"}}, false).startsWith("Unsupported for Preview"))
         return 3;
     audio.seek = 1650;
     QElapsedTimer timer;
