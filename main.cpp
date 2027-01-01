@@ -38,8 +38,8 @@ QString key(Object song) {
                             : (artist + "\n" + str(song, "Song").simplified()).toCaseFolded();
 }
 QString previewStatus(const Object &song) {
-    if (song["audioVersion"].toInt() == 16)
-        return "MOGG v16 detected";
+    if (song["audioVersion"].toInt() >= 15 && song["audioVersion"].toInt() <= 16)
+        return QString("MOGG v%1 detected").arg(song["audioVersion"].toInt());
     if (!song.contains("clearVorbis"))
         return "Audio checked on playback";
     return song["clearVorbis"].toBool() ? "Unencrypted Vorbis detected" : "Unsupported for Preview";
@@ -102,7 +102,7 @@ class Manager : public QMainWindow {
         }
         auto song = row->data(0, Qt::UserRole + 4).toJsonObject();
         auto rel = row->data(0, Qt::UserRole + 5).toString();
-        bool supported = !rel.isEmpty() && (song["clearVorbis"].toBool(true) || song["audioVersion"].toInt() == 16);
+        bool supported = !rel.isEmpty() && (song["clearVorbis"].toBool(true) || (song["audioVersion"].toInt() >= 15 && song["audioVersion"].toInt() <= 16));
         player->select(supported ? QDir(root).filePath(rel) : QString(),
                        row->data(0, Qt::UserRole + 6).toInt(), song,
                        supported ? songName(song) : previewStatus(song));

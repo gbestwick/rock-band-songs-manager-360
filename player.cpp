@@ -51,14 +51,14 @@ void output(Playback &audio, Stream &stream, const Song &song, bool full) {
     OggVorbis_File vf{};
     VorbisReader reader;
     ov_callbacks callbacks{Stream::get, Stream::move, nullptr, Stream::tell};
-    if (song.audioVersion == 16) {
+    if ((song.audioVersion >= 15 && song.audioVersion <= 16)) {
         unsigned char header[20];
-        require(stream.size <= LONG_MAX && stream.size >= sizeof header, "Invalid MOGG v16 size");
+        require(stream.size <= LONG_MAX && stream.size >= sizeof header, "Invalid MOGG audio size");
         stream.read(0, reinterpret_cast<char *>(header), sizeof header);
         unsigned offset = header[4] | (header[5] << 8) | (header[6] << 16) | (header[7] << 24);
-        require(header[0] == 16 && !header[1] && !header[2] && !header[3] &&
-                    offset >= sizeof header && offset < stream.size, "Invalid MOGG v16 header");
-        require(reader.Open(&stream, callbacks) == 0, "Cannot read MOGG v16 audio");
+        require(header[0] == song.audioVersion && !header[1] && !header[2] && !header[3] &&
+                    offset >= sizeof header && offset < stream.size, "Invalid MOGG audio header");
+        require(reader.Open(&stream, callbacks) == 0, "Cannot read MOGG audio audio");
         callbacks = {
             [](void *out, size_t unit, size_t count, void *ptr) -> size_t {
                 return static_cast<VorbisReader *>(ptr)->ReadRaw(out, unit, count);
@@ -70,7 +70,7 @@ void output(Playback &audio, Stream &stream, const Song &song, bool full) {
             [](void *ptr) -> long { return static_cast<VorbisReader *>(ptr)->TellRaw(); }
         };
     }
-    void *datasource = song.audioVersion == 16 ? static_cast<void *>(&reader) : static_cast<void *>(&stream);
+    void *datasource = (song.audioVersion >= 15 && song.audioVersion <= 16) ? static_cast<void *>(&reader) : static_cast<void *>(&stream);
     require(ov_open_callbacks(datasource, &vf, nullptr, 0, callbacks) == 0,
             "Unsupported for Preview");
     auto clear = qScopeGuard([&] { ov_clear(&vf); });
@@ -319,7 +319,7 @@ void Player::halt() {
     audio.stop = true;
     pending = false;
     stop->setEnabled(false);
-    play->setEnabled(!path.isEmpty() && (song["clearVorbis"].toBool(true) || song["audioVersion"].toInt() == 16));
+    play->setEnabled(!path.isEmpty() && (song["clearVorbis"].toBool(true) || (song["audioVersion"].toInt() >= 15 && song["audioVersion"].toInt() <= 16)));
     title->setText(label);
     title->setToolTip(label);
     time->clear();
